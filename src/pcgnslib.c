@@ -281,6 +281,11 @@ static int readwrite_shaped_data_parallel(
         goto error_1df;
     }
     const int s_numdim = H5Sget_simple_extent_ndims(data_shape_id);
+    if (s_numdim < 0 || s_numdim > CGIO_MAX_DIMENSIONS) {
+        cgi_error("invalid number of dimensions (%d) in file dataspace", s_numdim);
+        herr = -1;
+        goto error_2ds;
+    }
 
     /* Create file hyperslab (shape for data in the file) */
     if (dataset[0]) {

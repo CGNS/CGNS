@@ -1720,8 +1720,12 @@ int cgio_get_dimensions (int cgio_num, double id,
     if ((cgio = get_cgnsio(cgio_num, 0)) == NULL)
         return get_error();
 
+    /* The rank comes from the file. Callers size dims for at most
+       CGIO_MAX_DIMENSIONS entries, so reject anything larger here. */
     if (cgio->type == CGIO_FILE_ADF || cgio->type == CGIO_FILE_ADF2) {
         ADF_Get_Number_of_Dimensions(id, num_dims, &ierr);
+        if (ierr <= 0 && (*num_dims < 0 || *num_dims > CGIO_MAX_DIMENSIONS))
+            ierr = BAD_NUMBER_OF_DIMENSIONS;
         if (NULL != dims && ierr <= 0 && *num_dims > 0) {
             ADF_Get_Dimension_Values(id, dims, &ierr);
         }
@@ -1730,6 +1734,8 @@ int cgio_get_dimensions (int cgio_num, double id,
 #if CG_BUILD_HDF5
     else if (cgio->type == CGIO_FILE_HDF5) {
         ADFH_Get_Number_of_Dimensions(id, num_dims, &ierr);
+        if (ierr <= 0 && (*num_dims < 0 || *num_dims > CGIO_MAX_DIMENSIONS))
+            ierr = BAD_NUMBER_OF_DIMENSIONS;
         if (NULL != dims && ierr <= 0 && *num_dims > 0) {
             ADFH_Get_Dimension_Values(id, dims, &ierr);
         }
