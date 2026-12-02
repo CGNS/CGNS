@@ -1953,13 +1953,14 @@ static int ho_gen_1d (CGNS_ENUMT(ControlPointDistribution_t) dist,
  * distribution along each edge, the displacement blended so that it vanishes at
  * the opposite vertex, then mapped to the bi-unit reference triangle.
  *
- * Only the triangle is generated.  The tetrahedral construction warps over four
- * faces with its own optimised parameters, and a subtly wrong table would
- * produce false mismatches on conformant files -- worse than reporting the case
- * unchecked, which is what happens instead.
+ * The triangle (ho_wb_tri) and the tetrahedron (ho_wb_tet, which warps over
+ * the four faces) are both generated, each with the blending parameter alpha
+ * that CPEX-0045 v4 tabulates for degrees 1..15.  Beyond the table the
+ * comparison is reported as not performed rather than attempted.
  */
 
-#define HO_WB_MAXP 10   /* warp factor needs a dense solve of size (p+1) */
+#define HO_WB_MAXP 15   /* the tabulated alpha range; the warp factor needs a
+                           dense solve of size (p+1) */
 
 
 /* Legendre P_0..P_p at x */
@@ -2486,9 +2487,19 @@ static void ho_check_distribution (const char *what, const char *nodename,
         return;
     }
     if (np != npt) {
-        error("%s \"%s\": %s at degree %d has %d nodes but %d control points are "
-              "stored.", what, nodename,
-              cg_ControlPointDistributionName(dist), p, np, npt);
+        /* A count that differs from the named family's is the same
+         * name-versus-coordinates disagreement as a position mismatch, so it
+         * takes the same severity: an error under -s, a warning otherwise. */
+        if (strict_cpex45)
+            error("%s \"%s\": %s at degree %d has %d nodes but %d control points "
+                  "are stored. Correct or remove the name; do not alter the "
+                  "coordinates.", what, nodename,
+                  cg_ControlPointDistributionName(dist), p, np, npt);
+        else
+            warning(1, "%s \"%s\": %s at degree %d has %d nodes but %d control "
+                       "points are stored. The coordinates are authoritative; the "
+                       "name should be corrected or removed.", what, nodename,
+                    cg_ControlPointDistributionName(dist), p, np, npt);
         free(gu); free(gv); free(gw);
         return;
     }
@@ -2848,6 +2859,223 @@ static cgsize_t get_ho_data_size_list (ZONE *z, int fnum, int spatialDegree, int
     }
 
     return datasize;
+}
+
+/*=======================================================================*/
+
+/* ---- Basis resolution for a high-order FlowSolution_t ------------------
+ *
+ * CPEX-0045 v4 requires a SolutionInterpolation_t in the zone's family for
+ * every (basic element type, SpatialDegree, TemporalDegree) triplet arising
+ * among the cells a block covers.  The cells are the elements whose dimension
+ * equals CellDimension -- boundary-face sections, and boundary faces inside a
+ * MIXED section, are not part of the location domain -- and the lookup is made
+ * per cell type, so a zone with several cell types is checked too. */
+
+#define HO_RES_OK         0
+#define HO_RES_NOCELLS    1   /* the block covers no cells: nothing to resolve */
+#define HO_RES_NOBINDING  2   /* the zone has no FamilyName_t */
+#define HO_RES_NOFAMILY   3   /* the named Family_t does not exist */
+#define HO_RES_NONODES    4   /* the family carries no SolutionInterpolation_t */
+#define HO_RES_NOTRIPLET  5   /* some cell type has no matching triplet */
+
+typedef struct {
+    int cause;
+    char famname[CG_MAX_NAME_LENGTH+1];
+    char present[NofValidElementTypes];   /* cell types the block covers */
+    char missing[NofValidElementTypes];   /* of those, the unresolved ones */
+    int any_cmp;        /* some cell type resolves to CartesianMonomialsPascal */
+    int any_userdef;    /* some cell type resolves to UserDefined */
+} HO_BASIS;
+
+static void ho_mark_type (CGNS_ENUMT(ElementType_t) et, char *present)
+{
+    int eldim;
+    if (et < CGNS_ENUMV(NODE) || et >= NofValidElementTypes) return;
+    if (cg_element_dimension (et, &eldim) == CG_OK && eldim < CellDim) return;
+    present[et] = 1;
+}
+
+/* Mark the cell types of the elements of one section within [rmin,rmax].
+ * Malformed MIXED data is skipped here; the sizing walk reports it. */
+static void ho_mark_section (ELEMSET *set, cgsize_t rmin, cgsize_t rmax,
+                             char *present)
+{
+    cgsize_t e;
+
+    if (rmin > rmax) return;
+    if (set->type != CGNS_ENUMV(MIXED)) {
+        ho_mark_type (set->type, present);
+        return;
+    }
+    if (set->elements == NULL || set->offsets == NULL) return;
+    for (e = rmin; e <= rmax; e++) {
+        cgsize_t off = set->offsets[e - set->is];
+        if (off < 0 || off >= set->datasize) return;
+        ho_mark_type ((CGNS_ENUMT(ElementType_t))set->elements[off], present);
+    }
+}
+
+/* Mark the cell types covered by a block: the whole zone, a PointRange, or a
+ * PointList (ptset is NULL for a whole-zone block).  A PointList entry that
+ * names no element is reported here, whether or not the basis resolves;
+ * returns the number of such entries. */
+static int ho_block_types (ZONE *z, CGNS_ENUMT(PointSetType_t) ptype,
+                           const cgsize_t *ptset, cgsize_t npts,
+                           const cgsize_t *range, char *present)
+{
+    cgsize_t p, first = 0;
+    int i, nbad = 0;
+
+    for (i = 0; i < z->nsets; i++) {
+        ELEMSET *set = &z->sets[i];
+        if (ptset == NULL)
+            ho_mark_section (set, set->is, set->ie, present);
+        else if (ptype == CGNS_ENUMV(PointRange))
+            ho_mark_section (set, MAX(set->is, range[0]),
+                             MIN(set->ie, range[1]), present);
+    }
+    if (ptset == NULL || ptype != CGNS_ENUMV(PointList)) return 0;
+    for (p = 0; p < npts; p++) {
+        for (i = 0; i < z->nsets; i++) {
+            ELEMSET *set = &z->sets[i];
+            if (ptset[p] >= set->is && ptset[p] <= set->ie) {
+                ho_mark_section (set, ptset[p], ptset[p], present);
+                break;
+            }
+        }
+        if (i == z->nsets && nbad++ == 0) first = ptset[p];
+    }
+    if (nbad == 1)
+        error("Element %"PRIdCGSIZE" from ptset PointList not found in "
+              "Elements_t", first);
+    else if (nbad > 1)
+        error("Element %"PRIdCGSIZE" from ptset PointList not found in "
+              "Elements_t (%d entries in all name no element)", first, nbad);
+    return nbad;
+}
+
+/* Resolve the basis of every cell type in b->present.  Moves the goto
+ * position; the caller re-establishes it. */
+static void ho_resolve_basis (int os, int ot, HO_BASIS *b)
+{
+    int fnum = 0, m, nsi = 0, et, ntypes = 0, nmissing = 0;
+
+    go_absolute ("Zone_t", cgnszone, NULL);
+    if (cg_famname_read (b->famname) != CG_OK) {
+        b->cause = HO_RES_NOBINDING;
+        return;
+    }
+    for (m = 0; m < NumFamily; m++) {
+        if (0 == strcmp (b->famname, Family[m])) { fnum = m + 1; break; }
+    }
+    if (fnum == 0) { b->cause = HO_RES_NOFAMILY; return; }
+
+    for (et = 0; et < NofValidElementTypes; et++)
+        if (b->present[et]) ntypes++;
+    if (ntypes == 0) { b->cause = HO_RES_NOCELLS; return; }
+
+    if (cg_nsolution_interpolation_read (cgnsfn, cgnsbase, fnum, &nsi) != CG_OK ||
+        nsi == 0) {
+        b->cause = HO_RES_NONODES;
+        return;
+    }
+
+    for (et = 0; et < NofValidElementTypes; et++) {
+        int sn;
+        CGNS_ENUMT(InterpolationType_t) it;
+        if (!b->present[et]) continue;
+        /* The exact tag, which cg_solution_interpolation_find() falls back to
+         * the basic type from, exactly as ho_ndofs() resolves it. */
+        if (cg_solution_interpolation_find (cgnsfn, cgnsbase, fnum,
+                (CGNS_ENUMT(ElementType_t))et, os, ot, &sn, &it) != CG_OK) {
+            b->missing[et] = 1;
+            nmissing++;
+            continue;
+        }
+        if (it == CGNS_ENUMV(CartesianMonomialsPascal)) b->any_cmp = 1;
+        if (it == CGNS_ENUMV(InterpolationTypeUserDefined)) b->any_userdef = 1;
+    }
+    b->cause = nmissing ? HO_RES_NOTRIPLET : HO_RES_OK;
+}
+
+/* Report an unresolvable basis, naming which cause applies.  A reader must
+ * not reject such a file -- the extents are on disk -- but the file is
+ * non-conformant, so it is an error under -s and a warning otherwise.  Either
+ * way field-length validation is disabled; no default count is assumed. */
+static void ho_report_basis (const HO_BASIS *b, int os, int ot)
+{
+    int et;
+
+    switch (b->cause) {
+    case HO_RES_NOBINDING:
+        if (strict_cpex45)
+            error("CPEX-0045: the zone has no FamilyName_t, so no "
+                  "SolutionInterpolation_t can be resolved for "
+                  "(spatialDegree=%d, temporalDegree=%d); field-length "
+                  "validation is disabled.", os, ot);
+        else
+            warning(1, "CPEX-0045: the zone has no FamilyName_t, so no "
+                       "SolutionInterpolation_t can be resolved for "
+                       "(spatialDegree=%d, temporalDegree=%d); field-length "
+                       "validation is disabled.", os, ot);
+        break;
+    case HO_RES_NOFAMILY:
+        if (strict_cpex45)
+            error("CPEX-0045: the zone's FamilyName_t names \"%s\", but no such "
+                  "Family_t exists in this base, so no SolutionInterpolation_t "
+                  "can be resolved; field-length validation is disabled.",
+                  b->famname);
+        else
+            warning(1, "CPEX-0045: the zone's FamilyName_t names \"%s\", but no "
+                       "such Family_t exists in this base, so no "
+                       "SolutionInterpolation_t can be resolved; field-length "
+                       "validation is disabled.", b->famname);
+        break;
+    case HO_RES_NONODES:
+        if (strict_cpex45)
+            error("CPEX-0045: the zone's Family_t \"%s\" carries no "
+                  "SolutionInterpolation_t nodes, so the basis of this "
+                  "high-order solution cannot be resolved; field-length "
+                  "validation is disabled.", b->famname);
+        else
+            warning(1, "CPEX-0045: the zone's Family_t \"%s\" carries no "
+                       "SolutionInterpolation_t nodes, so the basis of this "
+                       "high-order solution cannot be resolved; field-length "
+                       "validation is disabled.", b->famname);
+        break;
+    case HO_RES_NOTRIPLET: {
+        char done[NofValidElementTypes];
+        memset (done, 0, sizeof(done));
+        for (et = 0; et < NofValidElementTypes; et++) {
+            CGNS_ENUMT(ElementType_t) basic;
+            if (!b->missing[et]) continue;
+            if (cg_element_basic_element_type ((CGNS_ENUMT(ElementType_t))et,
+                                               &basic) != CG_OK ||
+                basic < 0 || basic >= NofValidElementTypes)
+                basic = (CGNS_ENUMT(ElementType_t))et;
+            /* one report per triplet, however many exact tags share it */
+            if (done[basic]) continue;
+            done[basic] = 1;
+            if (strict_cpex45)
+                error("no SolutionInterpolation_t block exists in the zone's "
+                      "Family_t \"%s\" with (basic_element_type=%s, "
+                      "spatialDegree=%d, temporalDegree=%d); the field data has "
+                      "no basis to size or position its degrees of freedom, and "
+                      "field-length validation is disabled.", b->famname,
+                      cg_ElementTypeName(basic), os, ot);
+            else
+                warning(1, "no SolutionInterpolation_t block found in the zone's "
+                           "Family_t \"%s\" matching (basic_element_type=%s, "
+                           "spatialDegree=%d, temporalDegree=%d); field-length "
+                           "validation is disabled.", b->famname,
+                        cg_ElementTypeName(basic), os, ot);
+        }
+        break;
+    }
+    default:
+        break;
+    }
 }
 
 /*=======================================================================*/
@@ -5782,9 +6010,11 @@ static void check_solution (int ns)
     char name[33];
     int n, nf, narr, id, ierr, rind[6];
     int ndim;
-    int os,ot;
+    int os = 0, ot = 0;
     int has_interp_order;
     int hofam;
+    int ho_len_check = 1;
+    HO_BASIS hb;
     cgsize_t datasize, size, dims[12];
     int *punits, units[9], dataclass;
     CGNS_ENUMT(DataType_t) datatype;
@@ -5956,98 +6186,6 @@ static void check_solution (int ns)
                   ot, CG_MAX_ORDER);
         else if (ot > 10)
             warning(2, "Temporal degree %d is outside typical range [0-10]", ot);
-
-        /* Full cross-check against Family_t SolutionInterpolation_t: without a
-         * matching (basic_element_type, spatialDegree, temporalDegree) entry
-         * there, this FlowSolution_t's DOFs have no basis to size or position
-         * them against, so the field data is not actually readable as
-         * high-order even though every check above it can pass. Reuses the
-         * homogeneous/rep_basic family walk the CharacteristicLength check
-         * below uses for the same lookup. */
-        {
-            char famname[CG_MAX_NAME_LENGTH+1];
-            int fam_ierr, fnum = 0, m;
-
-            go_absolute ("Zone_t", cgnszone, NULL);
-            fam_ierr = cg_famname_read(famname);
-
-            if (fam_ierr == CG_OK) {
-                for (m = 0; m < NumFamily; m++) {
-                    if (0 == strcmp(famname, Family[m])) { fnum = m + 1; break; }
-                }
-            }
-
-            if (fnum == 0) {
-                warning(1, "no FamilyName_t on this zone; cannot verify a "
-                           "matching SolutionInterpolation_t exists for "
-                           "(spatialDegree=%d, temporalDegree=%d).", os, ot);
-            } else {
-                CGNS_ENUMT(ElementType_t) rep_basic = CGNS_ENUMV(ElementTypeNull);
-                int homogeneous = 1, si;
-
-                for (si = 0; si < z->nsets; si++) {
-                    CGNS_ENUMT(ElementType_t) basic;
-                    /* MIXED/NGON_n/NFACE_n sections are themselves composites
-                     * of possibly several element types; cg_element_basic_element_type()
-                     * maps each of these to itself (its own row in the traits
-                     * table has no single basic type), so it must not be
-                     * trusted as a resolved type here -- doing so previously
-                     * produced a false "no matching SolutionInterpolation_t"
-                     * error against MIXED-section zones whose per-element-type
-                     * entries (e.g. one for TRI_3, one for QUAD_4) were
-                     * actually present and correct. */
-                    if (z->sets[si].type == CGNS_ENUMV(MIXED) ||
-                        z->sets[si].type == CGNS_ENUMV(NGON_n) ||
-                        z->sets[si].type == CGNS_ENUMV(NFACE_n)) {
-                        homogeneous = 0;
-                        break;
-                    }
-                    if (cg_element_basic_element_type(z->sets[si].type, &basic) != CG_OK) {
-                        homogeneous = 0;
-                        break;
-                    }
-                    if (rep_basic == CGNS_ENUMV(ElementTypeNull))
-                        rep_basic = basic;
-                    else if (rep_basic != basic) {
-                        homogeneous = 0;
-                        break;
-                    }
-                }
-
-                if (!homogeneous || rep_basic == CGNS_ENUMV(ElementTypeNull)) {
-                    /* Zone mixes element basic types (or none could be resolved):
-                     * there is no single (basic_element_type) key to look up, so
-                     * the automatic check cannot run. Reported explicitly rather
-                     * than silently skipped. */
-                    warning(2, "zone has multiple element basic types (or none "
-                               "resolvable); cannot automatically verify a "
-                               "matching SolutionInterpolation_t exists for "
-                               "(spatialDegree=%d, temporalDegree=%d) -- verify "
-                               "manually.", os, ot);
-                } else {
-                    int sn_found;
-                    CGNS_ENUMT(InterpolationType_t) it_found;
-                    int find_ierr = cg_solution_interpolation_find(cgnsfn, cgnsbase,
-                            fnum, rep_basic, os, ot, &sn_found, &it_found);
-
-                    if (find_ierr != CG_OK) {
-                        if (strict_cpex45)
-                            error("no SolutionInterpolation_t block exists in the "
-                                  "zone's Family_t \"%s\" with (basic_element_type=%s, "
-                                  "spatialDegree=%d, temporalDegree=%d); the field "
-                                  "data has no basis to size or position its degrees "
-                                  "of freedom.", famname, cg_ElementTypeName(rep_basic),
-                                  os, ot);
-                        else
-                            warning(1, "no SolutionInterpolation_t block found in the "
-                                       "zone's Family_t \"%s\" matching "
-                                       "(basic_element_type=%s, spatialDegree=%d, "
-                                       "temporalDegree=%d).", famname,
-                                       cg_ElementTypeName(rep_basic), os, ot);
-                    }
-                }
-            }
-        }
     }
 
     /* InterpolationDegrees has cardinality 0:1, and CPEX-0045 states that when
@@ -6149,8 +6287,37 @@ static void check_solution (int ns)
     hofam = ho_zone_family ();
     go_absolute ("Zone_t", cgnszone, "FlowSolution_t", ns, NULL);
 
+    /* Resolve a SolutionInterpolation_t for every cell type the block covers
+     * (CPEX-0045 v4: one per (basic type, p, q) triplet).  When any cannot be
+     * resolved, the cause is reported and field-length validation is disabled
+     * rather than a default count assumed.  A UserDefined basis resolves, but
+     * the standard gives it no N_DOFs, so its lengths cannot be checked
+     * either. */
+    memset (&hb, 0, sizeof(hb));
+    if (has_interp_order) {
+        /* An out-of-range PointList entry is reported once, here; the block's
+         * length is then undefined, so it is not compared either. */
+        if (ho_block_types (z, ptsettype, has_ptset ? ptsetlist : NULL, npts,
+                            cl_range, hb.present))
+            ho_len_check = 0;
+        ho_resolve_basis (os, ot, &hb);
+        go_absolute ("Zone_t", cgnszone, "FlowSolution_t", ns, NULL);
+        ho_report_basis (&hb, os, ot);
+        if (hb.cause != HO_RES_OK && hb.cause != HO_RES_NOCELLS)
+            ho_len_check = 0;
+        else if (hb.any_userdef) {
+            warning(2, "solution \"%s\": a covered element type resolves to a "
+                       "UserDefined InterpolationType, whose degree-of-freedom "
+                       "count CPEX-0045 does not define; field-length validation "
+                       "was not performed.", FlowSolution[ns-1]);
+            ho_len_check = 0;
+        }
+    }
+
     /* get solution data size */
-    if (location == CGNS_ENUMV(InterpolationPoints) ||
+    if (!ho_len_check)
+      datasize = 0;     /* 0 disables the field-length comparison below */
+    else if (location == CGNS_ENUMV(InterpolationPoints) ||
         (location == CGNS_ENUMV(CellCenter) && os > 0))
     {
       /* CellCenter+InterpolationDegrees is the legacy back-compat path;
@@ -6218,10 +6385,9 @@ static void check_solution (int ns)
      * entry (found via cg_solution_interpolation_find, which implements the
      * bidirectional-with-fallback lookup of §sec:solution-interpolation) has
      * InterpolationType = CartesianMonomialsPascal, CharacteristicLength is
-     * mandatory. The cross-check is skipped for zones whose element
-     * sections do not all share a single basic element type (heterogeneous
-     * MIXED-type zones), since a single representative type cannot be
-     * derived in that case. */
+     * mandatory, and it must be absent otherwise.  The lookup is made per
+     * covered cell type (hb, resolved above), so zones with boundary
+     * sections, MIXED sections or several cell types are checked as well. */
     {
         cgsize_t cl_len = 0;
         int cl_nscale = 0;
@@ -6297,88 +6463,48 @@ static void check_solution (int ns)
                   cg_get_error());
         }
 
-        if (has_interp_order && cl_ierr == CG_NODE_NOT_FOUND) {
-            char famname[CG_MAX_NAME_LENGTH+1];
-            int fam_ierr, fnum = 0, m;
-
-            go_absolute ("Zone_t", cgnszone, NULL);
-            fam_ierr = cg_famname_read(famname);
-
-            if (fam_ierr == CG_OK) {
-                for (m = 0; m < NumFamily; m++) {
-                    if (0 == strcmp(famname, Family[m])) { fnum = m + 1; break; }
-                }
+        /* Required when a covered element's SolutionInterpolation_t is
+         * CartesianMonomialsPascal, and absent otherwise.  Evaluated only when
+         * every covered cell type resolved; an unresolved basis was already
+         * reported, with its cause, above. */
+        if (has_interp_order && hb.cause == HO_RES_OK) {
+            if (hb.any_cmp && cl_ierr == CG_NODE_NOT_FOUND) {
+                if (strict_cpex45)
+                    error("CPEX-0045 v4 sec:cartesian-modal: the "
+                          "InterpolationMetadata/CharacteristicLength node "
+                          "is mandatory when the associated SolutionInterpolation_t "
+                          "uses CartesianMonomialsPascal, but is absent from this "
+                          "FlowSolution_t.");
+                else
+                    warning(2, "InterpolationMetadata/CharacteristicLength is "
+                               "normally required for CartesianMonomialsPascal "
+                               "interpolation but is absent from this "
+                               "FlowSolution_t.");
             }
-
-            if (fnum > 0) {
-                CGNS_ENUMT(ElementType_t) rep_basic = CGNS_ENUMV(ElementTypeNull);
-                int homogeneous = 1, si;
-
-                for (si = 0; si < z->nsets; si++) {
-                    CGNS_ENUMT(ElementType_t) basic;
-                    /* MIXED/NGON_n/NFACE_n sections are themselves composites
-                     * of possibly several element types; cg_element_basic_element_type()
-                     * maps each of these to itself (its own row in the traits
-                     * table has no single basic type), so it must not be
-                     * trusted as a resolved type here -- doing so previously
-                     * produced a false "no matching SolutionInterpolation_t"
-                     * error against MIXED-section zones whose per-element-type
-                     * entries (e.g. one for TRI_3, one for QUAD_4) were
-                     * actually present and correct. */
-                    if (z->sets[si].type == CGNS_ENUMV(MIXED) ||
-                        z->sets[si].type == CGNS_ENUMV(NGON_n) ||
-                        z->sets[si].type == CGNS_ENUMV(NFACE_n)) {
-                        homogeneous = 0;
-                        break;
-                    }
-                    if (cg_element_basic_element_type(z->sets[si].type, &basic) != CG_OK) {
-                        homogeneous = 0;
-                        break;
-                    }
-                    if (rep_basic == CGNS_ENUMV(ElementTypeNull))
-                        rep_basic = basic;
-                    else if (rep_basic != basic) {
-                        homogeneous = 0;
-                        break;
-                    }
-                }
-
-                if (homogeneous && rep_basic != CGNS_ENUMV(ElementTypeNull)) {
-                    int sn_found;
-                    CGNS_ENUMT(InterpolationType_t) it_found;
-                    int find_ierr = cg_solution_interpolation_find(cgnsfn, cgnsbase,
-                            fnum, rep_basic, os, ot, &sn_found, &it_found);
-
-                    if (find_ierr == CG_OK &&
-                        it_found == CGNS_ENUMV(CartesianMonomialsPascal))
-                    {
-                        if (strict_cpex45)
-                            error("CPEX-0045 v4 sec:cartesian-modal: the "
-                                  "InterpolationMetadata/CharacteristicLength node "
-                                  "is mandatory when the associated SolutionInterpolation_t "
-                                  "uses CartesianMonomialsPascal, but is absent from this "
-                                  "FlowSolution_t.");
-                        else
-                            warning(2, "InterpolationMetadata/CharacteristicLength is "
-                                       "normally required for CartesianMonomialsPascal "
-                                       "interpolation but is absent from this "
-                                       "FlowSolution_t.");
-                    }
-                } else {
-                    /* Zone mixes element basic types (or contains a
-                     * MIXED/NGON_n/NFACE_n section): the mandatory-
-                     * CharacteristicLength rule cannot be evaluated without a
-                     * single basic element type to look up. Reported
-                     * explicitly rather than silently skipped, since these are
-                     * exactly the zones CPEX-0045's MIXED-section support is
-                     * meant to cover. */
-                    warning(2, "zone has multiple element basic types (or a "
-                               "MIXED/NGON_n/NFACE_n section); cannot "
-                               "automatically verify whether "
-                               "InterpolationMetadata/CharacteristicLength is "
-                               "required here -- verify manually.");
-                }
+            else if (!hb.any_cmp && cl_ierr == CG_OK) {
+                if (strict_cpex45)
+                    error("CPEX-0045 v4: InterpolationMetadata/CharacteristicLength "
+                          "is present, but no element this FlowSolution_t covers "
+                          "uses CartesianMonomialsPascal; the container must be "
+                          "absent otherwise.");
+                else
+                    warning(1, "InterpolationMetadata/CharacteristicLength is "
+                               "present, but no element this FlowSolution_t covers "
+                               "uses CartesianMonomialsPascal; CPEX-0045 v4 "
+                               "requires it to be absent otherwise.");
             }
+        }
+        else if (!has_interp_order && cl_ierr == CG_OK) {
+            /* Not a high-order solution at all: there is no
+             * SolutionInterpolation_t, so certainly no Cartesian one. */
+            if (strict_cpex45)
+                error("CPEX-0045 v4: InterpolationMetadata/CharacteristicLength "
+                      "is present on a FlowSolution_t with no InterpolationDegrees; "
+                      "it belongs only to a CartesianMonomialsPascal solution.");
+            else
+                warning(1, "InterpolationMetadata/CharacteristicLength is present "
+                           "on a FlowSolution_t with no InterpolationDegrees; it "
+                           "belongs only to a CartesianMonomialsPascal solution.");
         }
     }
 
@@ -7499,11 +7625,10 @@ static void check_family (int fam)
             printf ("    ElementInterpolation type=\"%s\"\n", cg_ElementTypeName(etype));
         }
 
-        /* CPEX-0045 §3.1.2: ControlPointDistribution is recommended
-         * but not required for ParametricLagrange.  The nodal basis is fully
-         * determined by the LagrangeControlPoints coordinates together with the
-         * element type and order, so absence is conformant and is not an error
-         * even in strict mode. */
+        /* CPEX-0045 "Absent attribute": when ControlPointDistribution is
+         * absent the basis is built from the stored LagrangeControlPoints
+         * directly, "and no warning is warranted, because nothing is
+         * ambiguous" -- so absence is reported only under -v. */
         if (cg_element_interpolation_type_read(cgnsfn, cgnsbase, fam, n, &eit))
             error_exit("cg_element_interpolation_type_read");
         /* No note about "deliberately isoparametric" versus "not written yet":
@@ -7515,9 +7640,10 @@ static void check_family (int fam)
             dist_ierr = cg_element_interpolation_distribution_read(cgnsfn, cgnsbase,
                                                                    fam, n, &edist);
             if (dist_ierr == CG_NODE_NOT_FOUND) {
-                warning(2, "ElementInterpolation \"%s\": ControlPointDistribution "
-                        "is absent; recording it is recommended.  The basis is taken from "
-                        "the LagrangeControlPoints coordinates.", name);
+                if (verbose)
+                    printf ("    ElementInterpolation Distribution absent: the "
+                            "basis is taken from the LagrangeControlPoints "
+                            "coordinates\n");
             } else if (dist_ierr != CG_OK) {
                 error_exit("cg_element_interpolation_distribution_read");
             } else if (verbose) {
@@ -7657,8 +7783,17 @@ static void check_family (int fam)
             printf ("    SolutionInterpolation InterpolationType=\"%s\"\n", cg_InterpolationTypeName(it));
         }
 
-        /* Validate: Check InterpolationType */
-        if (it != CGNS_ENUMV(ParametricLagrange) &&
+        /* Validate: Check InterpolationType.  UserDefined is a valid
+         * enumerator ("outside this standard"), so it is not invalid -- but the
+         * standard defines neither its basis nor its N_DOFs, so nothing about
+         * it can be validated. */
+        if (it == CGNS_ENUMV(InterpolationTypeUserDefined)) {
+            warning(2, "SolutionInterpolation \"%s\": InterpolationType is "
+                       "UserDefined, whose basis and degree-of-freedom count "
+                       "CPEX-0045 does not define; size and basis validation "
+                       "was not performed.", name);
+        }
+        else if (it != CGNS_ENUMV(ParametricLagrange) &&
             it != CGNS_ENUMV(ParametricMonomialsPascal) &&
             it != CGNS_ENUMV(CartesianMonomialsPascal) &&
             it != CGNS_ENUMV(IsoParametric)) {
@@ -7666,19 +7801,35 @@ static void check_family (int fam)
                   name, it);
         }
 
-        /* CPEX-0045 §3.1.2: ControlPointDistribution is recommended
-         * but not required for ParametricLagrange solutions.  The nodal basis is
-         * fully determined by the LagrangeControlPoints coordinates together with
-         * the element type and order, so absence is conformant and is not an error
-         * even in strict mode. */
+        /* CPEX-0045 v4: CartesianMonomialsPascal is defined only where the
+         * base's CellDimension equals its PhysicalDimension, and a writer
+         * must not use it otherwise (on a surface mesh the monomials in the
+         * global coordinates are linearly dependent). */
+        if (it == CGNS_ENUMV(CartesianMonomialsPascal) && CellDim != PhyDim) {
+            if (strict_cpex45)
+                error("SolutionInterpolation \"%s\": CartesianMonomialsPascal "
+                      "requires CellDimension = PhysicalDimension, but this base "
+                      "has CellDimension %d and PhysicalDimension %d.",
+                      name, CellDim, PhyDim);
+            else
+                warning(1, "SolutionInterpolation \"%s\": CartesianMonomialsPascal "
+                           "requires CellDimension = PhysicalDimension, but this "
+                           "base has CellDimension %d and PhysicalDimension %d; the "
+                           "basis is not defined here.", name, CellDim, PhyDim);
+        }
+
+        /* CPEX-0045 "Absent attribute": an absent ControlPointDistribution
+         * means the basis is built from the stored coordinates, and "no
+         * warning is warranted" -- reported only under -v. */
         sdist_ierr = CG_NODE_NOT_FOUND;
         if (it == CGNS_ENUMV(ParametricLagrange)) {
             sdist_ierr = cg_solution_interpolation_distribution_read(cgnsfn,
                                 cgnsbase, fam, n, &sdist);
             if (sdist_ierr == CG_NODE_NOT_FOUND) {
-                warning(2, "SolutionInterpolation \"%s\": ControlPointDistribution "
-                        "is absent; recording it is recommended.  The basis is taken from "
-                        "the LagrangeControlPoints coordinates.", name);
+                if (verbose)
+                    printf ("    SolutionInterpolation Distribution absent: the "
+                            "basis is taken from the LagrangeControlPoints "
+                            "coordinates\n");
             } else if (sdist_ierr != CG_OK) {
                 error_exit("cg_solution_interpolation_distribution_read");
             } else if (verbose) {
@@ -8219,7 +8370,7 @@ static void check_particle_coordinates (int npc)
      * bug this pattern already caused on a Structured zone. Sized to
      * CGIO_MAX_DIMENSIONS, not just the rank=1 a conformant file has: a
      * hostile file can declare any rank up to the format's own limit. */
-    cgsize_t np, dimensions[CGIO_MAX_DIMENSIONS], rmin, rmax;
+    cgsize_t np, dimensions[CGIO_MAX_DIMENSIONS];
     int nc, ncoords, mask, rank, coordset[4];
     int *punits, units[9], dataclass;
     float *coord, cmin, cmax;
@@ -8259,9 +8410,7 @@ static void check_particle_coordinates (int npc)
     if (dataclass < 0) dataclass = p->dataclass;
     if (!punits) punits = p->punits;
 
-    rmin = 1;
-    rmax = p->nparticles;
-    np = rmax;
+    np = p->nparticles;
 
     if (NULL == (coord = (float *) malloc ((size_t)(np * sizeof(float)))))
         fatal_error("malloc failed for %" PRIdCGSIZE " coordinate values\n", np);
