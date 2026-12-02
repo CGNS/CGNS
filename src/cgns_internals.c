@@ -5422,9 +5422,9 @@ int cgi_read_solution_interpolation(cgns_solutionInterpolation *sltinterpolation
 
      MonomialCoefficients is withdrawn: a modal basis is fixed entirely by the
      element dimension, the two degrees and the Pascal traversal order, so it
-     stores no array.  A pre-release file carrying one is read by ignoring it
-     (CPEX-0045 v4 item 11); any other name is rejected.  Node names are unique
-     under a parent, so the loop below also bounds the count.
+     stores no array, and is rejected like any name other than
+     LagrangeControlPoints.  Node names are unique under a parent, so the loop
+     below also bounds the count.
       */
     nnod = 0;
     sltinterpolation->lagrangePts = 0;
@@ -5499,13 +5499,14 @@ int cgi_read_solution_interpolation(cgns_solutionInterpolation *sltinterpolation
                 }
             }
         }
-     /* MonomialCoefficients is withdrawn (see above): ignored, not rejected. */
+     /* MonomialCoefficients is withdrawn (see above). */
         else if (strcmp(temp_name,"MonomialCoefficients")==0) {
-            cgi_warning("SolutionInterpolation_t '%s': ignoring withdrawn "
-                        "'MonomialCoefficients' child; a modal basis is determined "
-                        "by the element dimension, the degrees and the Pascal "
-                        "traversal order and stores no array",
-                        sltinterpolation->name);
+            cgi_error("Error: 'MonomialCoefficients' is not a valid child of "
+                      "SolutionInterpolation_t '%s'; a modal basis is determined "
+                      "by the element dimension, the degrees and the Pascal "
+                      "traversal order and stores no array",
+                      sltinterpolation->name);
+            goto err_free;
         }
         else
         {

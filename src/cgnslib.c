@@ -18505,7 +18505,7 @@ static int cgi_isoparam_mesh_node(const cgns_family *family,
  *
  * \details
  * Reads the LagrangeControlPoints array from a SolutionInterpolation_t node.
- * The array size must be determined first using cg_solution_lagrange_interpolation_size().
+ * The array size must be determined first using cg_solution_interpolation_npoints_read().
  *
  * **Memory Management:** The caller is responsible for allocating all non-NULL arrays
  * before calling this function. Size each array with
@@ -18519,8 +18519,7 @@ static int cgi_isoparam_mesh_node(const cgns_family *family,
  * are returned.  CG_NODE_NOT_FOUND when nothing is stored (no mesh node shares
  * the basic tag, or it is itself IsoParametric); CG_ERROR when several mesh
  * nodes share it.  A stored degree that disagrees with the mesh node is ignored
- * with a warning, unless the mesh node has more points than that degree implies,
- * which is refused so that buffers sized from the degree are not overrun.
+ * with a warning; the mesh node's points are returned.
  *
  * **NULL Pointer Rules:**
  * - pu: Always required (cannot be NULL)
@@ -18595,12 +18594,9 @@ int cg_solution_interpolation_points_read(int fn, int bn, int fam, int sn ,
      *
      * The stored SpatialDegree is a lookup key and does not select the basis
      * (S Resolving IsoParametric (b)): where it disagrees with the mesh node,
-     * the mesh node's points are returned with a warning.  The one exception
-     * guards the caller's buffers.  cg_solution_interpolation_npoints_read
-     * returns the resolved count and is the sizing call; but callers written
-     * against the stored degree size them with
-     * cg_solution_lagrange_interpolation_size(type, so, to), and a mesh node
-     * with more points than that would overrun them.  That case is refused. */
+     * the mesh node's points are returned with a warning.  The caller sizes the
+     * buffers with cg_solution_interpolation_npoints_read, which returns the
+     * resolved mesh node's count. */
     if (!lpts && es->interpolationName == CGNS_ENUMV(IsoParametric))
     {
         cgns_elementInterpolation *ei;
@@ -18615,15 +18611,6 @@ int cg_solution_interpolation_points_read(int fn, int bn, int fam, int sn ,
         have = (int)ei->lagrangePts->dim_vals[1];
         if (cg_solution_lagrange_interpolation_size(es->type, so, to, &want) != CG_OK)
             return CG_ERROR;
-        if (have > want) {
-            cgi_error("SolutionInterpolation '%s' is IsoParametric with stored degree "
-                      "%d (%d control points) but resolves to ElementInterpolation_t "
-                      "'%s' of type %s, which carries %d; refusing to return more "
-                      "points than the stored degree implies -- size the buffers with "
-                      "cg_solution_interpolation_npoints_read and correct the degree",
-                      es->name, so, want, ei->name, cg_ElementTypeName(ei->type), have);
-            return CG_ERROR;
-        }
         if (have != want)
             cgi_warning("SolutionInterpolation '%s' is IsoParametric with stored degree "
                         "%d, which disagrees with ElementInterpolation_t '%s' (%s, %d "

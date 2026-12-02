@@ -5,12 +5,12 @@
  *     only; sizing the whole zone first used to disable validation for a
  *     conforming file.
  *  2. A withdrawn MonomialCoefficients child of a SolutionInterpolation_t is
- *     ignored on read, not rejected.
+ *     rejected on read, like any name other than LagrangeControlPoints.
  *  3. A SolutionInterpolation_t with InterpolationType UserDefined disables
  *     field-length validation on read and is rejected on field write.
  *  4. IsoParametric: TemporalDegree must be 0 on write; the family-level points
  *     read and npoints read resolve the mesh node, ignore a disagreeing degree
- *     with a warning, refuse a mesh node larger than the stored degree implies,
+ *     with a warning in either direction,
  *     and report CG_NODE_NOT_FOUND where only the standard layout applies.
  *  5. InterpolationPoints is rejected on a Structured zone by cg_sol_write.
  *  6. CharacteristicLength is written only for CartesianMonomialsPascal, and
@@ -128,7 +128,7 @@ static void test_variable_degree_read(void)
           "mis-sized variable-degree field is rejected on open");
 }
 
-/* 2. MonomialCoefficients is ignored on read. */
+/* 2. MonomialCoefficients is rejected on read. */
 static void test_monomial_coefficients_ignored(void)
 {
     int fn, B, Z, F, si;
@@ -142,9 +142,8 @@ static void test_monomial_coefficients_ignored(void)
     inject_array(fn, "/Base/Fam/TetModal", "MonomialCoefficients", 10);
     REQUIRE(cg_close(fn));
 
-    CHECK(cg_open("cpex45_monocoef.cgns", CG_MODE_READ, &fn) == CG_OK,
-          "file with withdrawn MonomialCoefficients opens");
-    cg_close(fn);
+    CHECK(cg_open("cpex45_monocoef.cgns", CG_MODE_READ, &fn) != CG_OK,
+          "file with withdrawn MonomialCoefficients is rejected");
 }
 
 /* 3. UserDefined InterpolationType. */
@@ -219,8 +218,10 @@ static void test_isoparametric(void)
           ru[1] == 1.0, "disagreeing degree (mesh smaller) is ignored, mesh points returned");
     CHECK(cg_solution_interpolation_npoints_read(fn, 1, 1, 2, &np) == CG_OK && np == 10,
           "npoints ignores the disagreeing degree");
-    CHECK(cg_solution_interpolation_points_read(fn, 1, 1, 3, ru, rv, rw, NULL) == CG_ERROR,
-          "mesh node larger than the stored degree implies is refused");
+    CHECK(cg_solution_interpolation_points_read(fn, 1, 1, 3, ru, rv, rw, NULL) == CG_OK &&
+          ru[1] == 1.0, "disagreeing degree (mesh larger) is ignored, mesh points returned");
+    CHECK(cg_solution_interpolation_npoints_read(fn, 1, 1, 3, &np) == CG_OK && np == 10,
+          "npoints returns the mesh node's count when the degree is too low");
     CHECK(cg_solution_interpolation_points_read(fn, 1, 1, 4, ru, rv, rw, NULL) == CG_NODE_NOT_FOUND,
           "no mesh node: standard layout, CG_NODE_NOT_FOUND");
     CHECK(cg_solution_interpolation_npoints_read(fn, 1, 1, 4, &np) == CG_NODE_NOT_FOUND,
