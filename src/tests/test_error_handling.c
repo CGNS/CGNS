@@ -652,11 +652,12 @@ int test_null_pointers(void)
     return 0;
 }
 
-/* Test 7.6: re-write guards on the Lagrange/monomial arrays.
+/* Test 7.6: re-write guards on the LagrangeControlPoints arrays.
  *
- * A second write of LagrangeControlPoints or MonomialCoefficients must be
- * rejected in CG_MODE_WRITE and must replace the existing array in
- * CG_MODE_MODIFY. All four writers are required to behave the same way. */
+ * A second write of LagrangeControlPoints must be rejected in CG_MODE_WRITE
+ * and must replace the existing array in CG_MODE_MODIFY, for the mesh-side and
+ * solution-side writers alike.  (MonomialCoefficients is withdrawn: a modal
+ * basis stores no array, so there is nothing to re-write.) */
 int test_rewrite_guards(void)
 {
     int cgfile, cgbase, cgzone, cgfamily, en, sn;

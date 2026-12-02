@@ -154,13 +154,13 @@ void fillPyraLagrangePoints(int order, double *r, double *s, double *t)
 int test_3d_element(CGNS_ENUMT(ElementType_t) type, const char* name,
                     int npts, void (*fill_func)(int, double*, double*, double*))
 {
-    int error, i, nfam1, nfam2, n;
+    int i, nfam1, nfam2, n;
     int nsize;
     double *pu, *pv, *pw, *puu, *pvv, *pww;
     cgsize_t size[9];
     CGNS_ENUMT(ElementType_t) etyperead;
     int cgfile, cgbase, cgzone, cgfamily, cgeinterp;
-    char einterpName[33], familyname[33], zonename[33];
+    char einterpName[33], familyname[33];
     char filename[64];
     int order = 2;
     int failed_points = 0;

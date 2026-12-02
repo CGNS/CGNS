@@ -12,7 +12,7 @@
  */
 int test_temporal_degree1(void)
 {
-    int i, j, n;
+    int i, n;
     double *pu, *pv, *pw, *pt, *pu_read, *pv_read, *pt_read;
     cgsize_t size[9];
     CGNS_ENUMT(ElementType_t) type = CGNS_ENUMV(QUAD_9);
@@ -23,7 +23,6 @@ int test_temporal_degree1(void)
     const char *filename = "test_spacetime_order1.cgns";
     int spatial_degree = 2, temporal_degree = 1;
     int os_read, ot_read;
-    cgsize_t npts_spatial;
     int npts_total;
     int failed_points = 0;
 
@@ -315,7 +314,7 @@ int test_temporal_degree1(void)
  */
 int test_temporal_higher_orders(void)
 {
-    int i, j, n;
+    int i, n;
     double *pu, *pv, *pw, *pt, *pu_read, *pv_read, *pt_read;
     cgsize_t size[9];
     CGNS_ENUMT(ElementType_t) type = CGNS_ENUMV(QUAD_9);

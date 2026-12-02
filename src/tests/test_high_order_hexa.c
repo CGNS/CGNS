@@ -33,7 +33,7 @@ void fillHexaLagrangePoints(int order, double *u, double *v, double *w)
 int test_hexa_element(CGNS_ENUMT(ElementType_t) type, const char* name,
                       int order, int npts)
 {
-    int error, i, nfam1, nfam2, n;
+    int i, nfam1, nfam2, n;
     int nsize;
     double *pu, *pv, *pw, *puu, *pvv, *pww;
     cgsize_t size[9];

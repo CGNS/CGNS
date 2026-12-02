@@ -160,7 +160,7 @@ int main (int argc, char **argv)
   for (zn = 1 ; zn <= nzones ; zn++)
   {
     // [1.1] Create the corresponding Zone
-    sprintf(ZoneName,"Zone %d",zn);
+    snprintf(ZoneName, sizeof(ZoneName), "Zone %d", zn);
     if (cg_zone_write(fn, B, ZoneName, nijk, CGNS_ENUMV(Unstructured), &Z))
       cgp_error_exit();
     
@@ -331,7 +331,7 @@ int main (int argc, char **argv)
     //       so it is checked on disk rather than assumed from the write.
     {
       char aname[33];
-      int ndim;
+      int ndim = 0;
       cgsize_t dimv[3];
       CGNS_ENUMT(DataType_t) dt;
 

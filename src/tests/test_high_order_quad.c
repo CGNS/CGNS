@@ -29,7 +29,7 @@ void fillQuadLagrangePoints(int order, double *u, double *v)
 int test_quad_element(CGNS_ENUMT(ElementType_t) type, const char* name,
                       int order, int npts)
 {
-    int error, i, nfam1, nfam2, n;
+    int i, nfam1, nfam2, n;
     int nsize;
     double *pu, *pv, *puu, *pvv;
     cgsize_t size[9];

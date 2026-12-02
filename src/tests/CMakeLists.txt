@@ -63,7 +63,11 @@ set(test_variable_order_FILES test_variable_order.c)
 set(test_characteristic_length_FILES test_characteristic_length.c)
 set(test_structured_ptset_solution_FILES test_structured_ptset_solution.c)
 set(test_degree_zero_FILES test_degree_zero.c)
+set(test_cgnscheck_ho_resolve_FILES test_cgnscheck_ho_resolve.c)
+set(test_cpex45_review_FILES test_cpex45_review.c)
 set(test_distribution_FILES test_distribution.c)
+set(test_distribution_nodes_FILES test_distribution_nodes.c)
+set(test_worked_example_FILES test_worked_example.c)
 set(test_element_traits_FILES test_element_traits.c)
 set(test_unicode_FILES test_unicode.c)
 #set(cgiof_FILES cgiof.F90)
@@ -105,6 +109,8 @@ set(C_TESTS_LIST
     test_back_comp test_particle test_error_handling test_variable_order
     test_characteristic_length test_degree_zero test_distribution
     test_element_traits test_structured_ptset_solution
+    test_cgnscheck_ho_resolve test_cpex45_review
+    test_distribution_nodes test_worked_example
 )
 foreach(t IN LISTS C_TESTS_LIST)
     add_executable(${t} ${${t}_FILES})
@@ -352,14 +358,14 @@ if (CGNS_ENABLE_TESTS)
   add_test(NAME cgnscheck_solinterp_mismatch_strict_fails
            COMMAND cgnscheck -s test_solinterp_mismatch.cgns)
   set_tests_properties(cgnscheck_solinterp_mismatch_strict_fails PROPERTIES
-    PASS_REGULAR_EXPRESSION "no SolutionInterpolation_t block exists"
+    PASS_REGULAR_EXPRESSION "ERROR:CPEX-0045: the zone's Family_t .Fam. carries no SolutionInterpolation_t"
     FIXTURES_REQUIRED HO_TEST_FILES
     TIMEOUT 120)
 
   add_test(NAME cgnscheck_solinterp_mismatch_default_warns
            COMMAND cgnscheck test_solinterp_mismatch.cgns)
   set_tests_properties(cgnscheck_solinterp_mismatch_default_warns PROPERTIES
-    PASS_REGULAR_EXPRESSION "no SolutionInterpolation_t block found"
+    PASS_REGULAR_EXPRESSION "WARNING:CPEX-0045: the zone's Family_t .Fam. carries no SolutionInterpolation_t"
     FIXTURES_REQUIRED HO_TEST_FILES
     TIMEOUT 120)
 
@@ -548,6 +554,96 @@ if (CGNS_ENABLE_TESTS)
                      -DCGNSLIB_C=${CMAKE_CURRENT_SOURCE_DIR}/../cgnslib.c
                      -DCGNS_F90=${CMAKE_CURRENT_SOURCE_DIR}/../cgns_f.F90
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/compare_element_type_names.cmake)
+  endif()
+
+  # cgnscheck resolves the SolutionInterpolation_t per cell type a block
+  # covers (boundary sections excluded), names which cause leaves a basis
+  # unresolved, and reports CharacteristicLength and CartesianMonomialsPascal
+  # misuse.  Each fixture is an error under -s and a warning otherwise, except
+  # UserDefined, which only warns that validation was not performed.
+  set_tests_properties(test_cgnscheck_ho_resolve PROPERTIES FIXTURES_SETUP HO_RESOLVE_FILES)
+  set(HO_RESOLVE_TESTS cgnscheck_ho_resolve_userdef_strict)
+  foreach(_c "bnd_cmp|ERROR:CPEX-0045 v4 sec:cartesian-modal|WARNING:InterpolationMetadata/CharacteristicLength is normally required"
+             "hetero_missing|ERROR:no SolutionInterpolation_t block exists.*HEXA_8|WARNING:no SolutionInterpolation_t block found.*HEXA_8"
+             "no_family|ERROR:CPEX-0045: the zone's FamilyName_t names .Missing.|WARNING:CPEX-0045: the zone's FamilyName_t names .Missing."
+             "charlen_absent|ERROR:CPEX-0045 v4: InterpolationMetadata/CharacteristicLength is present|WARNING:InterpolationMetadata/CharacteristicLength is present"
+             "cmp_surface|ERROR:SolutionInterpolation .TriP1.: CartesianMonomialsPascal requires|WARNING:SolutionInterpolation .TriP1.: CartesianMonomialsPascal requires")
+    string(REPLACE "|" ";" _l "${_c}")
+    list(GET _l 0 _n)
+    list(GET _l 1 _s)
+    list(GET _l 2 _d)
+    add_test(NAME cgnscheck_ho_resolve_${_n}_strict COMMAND cgnscheck -s test_ho_res_${_n}.cgns)
+    set_tests_properties(cgnscheck_ho_resolve_${_n}_strict PROPERTIES
+      PASS_REGULAR_EXPRESSION "${_s}" FIXTURES_REQUIRED HO_RESOLVE_FILES TIMEOUT 120)
+    add_test(NAME cgnscheck_ho_resolve_${_n}_default COMMAND cgnscheck test_ho_res_${_n}.cgns)
+    set_tests_properties(cgnscheck_ho_resolve_${_n}_default PROPERTIES
+      PASS_REGULAR_EXPRESSION "${_d}" FAIL_REGULAR_EXPRESSION "ERROR"
+      FIXTURES_REQUIRED HO_RESOLVE_FILES TIMEOUT 120)
+    list(APPEND HO_RESOLVE_TESTS cgnscheck_ho_resolve_${_n}_strict cgnscheck_ho_resolve_${_n}_default)
+  endforeach()
+  add_test(NAME cgnscheck_ho_resolve_userdef_strict COMMAND cgnscheck -s test_ho_res_userdef.cgns)
+  set_tests_properties(cgnscheck_ho_resolve_userdef_strict PROPERTIES
+    PASS_REGULAR_EXPRESSION "InterpolationType is UserDefined"
+    FAIL_REGULAR_EXPRESSION "ERROR|Invalid InterpolationType"
+    FIXTURES_REQUIRED HO_RESOLVE_FILES TIMEOUT 120)
+  if(CGNS_BUILD_SHARED)
+    set_tests_properties(${HO_RESOLVE_TESTS} PROPERTIES ENVIRONMENT_MODIFICATION
+      "PATH=path_list_prepend:$<$<BOOL:${WIN32}>:$<JOIN:$<TARGET_RUNTIME_DLL_DIRS:cgnscheck>,\;>>")
+  endif()
+
+  # ControlPointDistribution at the degrees where the named family is fully
+  # determined (test_distribution_nodes): WarpAndBlend at p=4, the first degree
+  # at which the blending parameter alpha moves nodes, and GaussLegendre.  The
+  # alpha=0 sets and the GLL-named-GaussLegendre set must be flagged -- a
+  # warning by default, an error under -s; the correct sets must pass strict
+  # mode with the comparison actually performed.
+  set_tests_properties(test_distribution_nodes PROPERTIES FIXTURES_SETUP DIST_NODE_FILES)
+  set(DIST_NODE_TESTS)
+  foreach(_c "wb_p4_a0|Tri|WarpAndBlend at degree 4"
+             "wbtet_p4_a0|Tet|WarpAndBlend at degree 4"
+             "gl_quad_p3_gll|Quad|GaussLegendre at degree 3")
+    string(REPLACE "|" ";" _l "${_c}")
+    list(GET _l 0 _n)
+    list(GET _l 1 _node)
+    list(GET _l 2 _what)
+    set(_msg "SolutionInterpolation .${_node}.: the stored control points do not match the named distribution ${_what}")
+    add_test(NAME cgnscheck_dist_${_n}_strict COMMAND cgnscheck -s test_dist_${_n}.cgns)
+    set_tests_properties(cgnscheck_dist_${_n}_strict PROPERTIES
+      PASS_REGULAR_EXPRESSION "ERROR:${_msg}"
+      FIXTURES_REQUIRED DIST_NODE_FILES TIMEOUT 120)
+    add_test(NAME cgnscheck_dist_${_n}_default COMMAND cgnscheck test_dist_${_n}.cgns)
+    set_tests_properties(cgnscheck_dist_${_n}_default PROPERTIES
+      PASS_REGULAR_EXPRESSION "WARNING:${_msg}" FAIL_REGULAR_EXPRESSION "ERROR"
+      FIXTURES_REQUIRED DIST_NODE_FILES TIMEOUT 120)
+    list(APPEND DIST_NODE_TESTS cgnscheck_dist_${_n}_strict cgnscheck_dist_${_n}_default)
+  endforeach()
+  foreach(_n wb_p4_rev wbtet_p4 gl_quad_p3 gl_hexa_p2)
+    add_test(NAME cgnscheck_dist_${_n}_strict_passes COMMAND cgnscheck -s test_dist_${_n}.cgns)
+    set_tests_properties(cgnscheck_dist_${_n}_strict_passes PROPERTIES
+      FAIL_REGULAR_EXPRESSION "ERROR|do not match|not performed|control points are stored"
+      FIXTURES_REQUIRED DIST_NODE_FILES TIMEOUT 120)
+    list(APPEND DIST_NODE_TESTS cgnscheck_dist_${_n}_strict_passes)
+  endforeach()
+
+  # The CPEX-0045 v4 worked example (sec:worked-example), as written by the
+  # spec's own listing, must validate cleanly in both modes.
+  set_tests_properties(test_worked_example PROPERTIES FIXTURES_SETUP WORKED_EXAMPLE_FILE)
+  foreach(MODE default strict)
+    if (MODE STREQUAL "strict")
+      set(_args -s)
+    else()
+      set(_args)
+    endif()
+    add_test(NAME cgnscheck_worked_example_${MODE}
+             COMMAND cgnscheck ${_args} test_worked_example.cgns)
+    set_tests_properties(cgnscheck_worked_example_${MODE} PROPERTIES
+      FAIL_REGULAR_EXPRESSION "ERROR"
+      FIXTURES_REQUIRED WORKED_EXAMPLE_FILE TIMEOUT 120)
+    list(APPEND DIST_NODE_TESTS cgnscheck_worked_example_${MODE})
+  endforeach()
+  if(CGNS_BUILD_SHARED)
+    set_tests_properties(${DIST_NODE_TESTS} PROPERTIES ENVIRONMENT_MODIFICATION
+      "PATH=path_list_prepend:$<$<BOOL:${WIN32}>:$<JOIN:$<TARGET_RUNTIME_DLL_DIRS:cgnscheck>,\;>>")
   endif()
 
   # Every cgnscheck test needs the DLL directory on PATH for a Windows shared

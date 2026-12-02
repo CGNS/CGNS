@@ -29,14 +29,14 @@ void fillHexaLagrangePoints(int order, double *u, double *v, double *w)
 
 int main(int argc, char **argv)
 {
-    int error, i, nfam1, nfam2;
+    int i, nfam1, nfam2;
     int n;
     int nsize;
     double *pu, *pv, *pw, *puu, *pvv, *pww;
     cgsize_t size[9];
     CGNS_ENUMT(ElementType_t) type, etyperead;
-    int cgfile, cgbase, cgzone, cgfamily, cgeinterp;
-    char einterpName[33], familyname[33], zonename[33];
+    int cgfile, cgbase = 0, cgzone, cgfamily, cgeinterp;
+    char einterpName[33], familyname[33];
     int order = 2;
     type = CGNS_ENUMV(HEXA_27);
 

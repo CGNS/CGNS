@@ -45,7 +45,7 @@ int test_quad9_isoparametric()
     printf("\n=== Test 1: QUAD_9 IsoParametric Interpolation ===\n");
     total_tests++;
 
-    sprintf(filename, "test_quad9_isoparam.cgns");
+    snprintf(filename, sizeof(filename), "test_quad9_isoparam.cgns");
 
     // Create CGNS file
     if (cg_open(filename, CG_MODE_WRITE, &fn)) {
@@ -203,7 +203,7 @@ int test_hexa27_isoparametric()
     printf("\n=== Test 2: HEXA_27 IsoParametric Interpolation ===\n");
     total_tests++;
 
-    sprintf(filename, "test_hexa27_isoparam.cgns");
+    snprintf(filename, sizeof(filename), "test_hexa27_isoparam.cgns");
 
     // Create CGNS file
     if (cg_open(filename, CG_MODE_WRITE, &fn)) {

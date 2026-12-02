@@ -29,7 +29,6 @@ int failed_tests = 0;
 int test_mixed_ho_simple()
 {
     int fn, bn, zn, sn, en, soln;
-    int ier;
     char filename[64];
     cgsize_t sizes[3];
     cgsize_t connectivity[100];
@@ -39,7 +38,7 @@ int test_mixed_ho_simple()
     printf("\n=== Test 1: Simple MIXED Section (TRI + QUAD) with HO Solution ===\n");
     total_tests++;
 
-    sprintf(filename, "test_mixed_ho_simple.cgns");
+    snprintf(filename, sizeof(filename), "test_mixed_ho_simple.cgns");
 
     /* Create CGNS file */
     if (cg_open(filename, CG_MODE_WRITE, &fn)) {
