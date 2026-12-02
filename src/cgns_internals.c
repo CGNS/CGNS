@@ -4033,12 +4033,13 @@ int cgi_read_one_ptset(int linked, double parent_id, cgns_ptset **pptset)
         ptset->id=I_id[i];
         ptset->link=cgi_read_link(I_id[i]);
         ptset->in_link=linked;
-        if (cgi_read_ptset(I_id[i], ptset)){
+        if (cgi_read_ptset(I_id[i], ptset))
             goto error_free;
-        }
     }
     if (nI_t) CGNS_FREE(I_id);
 
+    /* nI_t is 0 here if cgi_get_nodes fails, so error_free does not
+       free I_id twice */
     if (cgi_get_nodes(parent_id, "IndexRange_t", &nI_t, &I_id))
         goto error_free;
     for (i = 0; i < nI_t; i++) {
@@ -4060,9 +4061,8 @@ int cgi_read_one_ptset(int linked, double parent_id, cgns_ptset **pptset)
         ptset->id=I_id[i];
         ptset->link=cgi_read_link(I_id[i]);
         ptset->in_link=linked;
-        if (cgi_read_ptset(I_id[i], ptset)){
+        if (cgi_read_ptset(I_id[i], ptset))
             goto error_free;
-        }
     }
     if (nI_t) CGNS_FREE(I_id);
 
@@ -4071,7 +4071,7 @@ int cgi_read_one_ptset(int linked, double parent_id, cgns_ptset **pptset)
 
 error_free:
     if (nI_t) CGNS_FREE(I_id);
-    if (ptset) CGNS_FREE(ptset);
+    CGNS_FREE(ptset);
     return CG_ERROR;
 }
 
@@ -4136,53 +4136,36 @@ int cgi_read_ptset(double parent_id, cgns_ptset *ptset)
         ptset->size_of_patch = ptset->npts;
     }
     else {
-        /* This branch's arithmetic below (pnts[i+Idim] paired against
-         * pnts[i]) assumes exactly two Idim-length points -- a low corner
-         * and a high corner -- which is the defined on-disk shape for
-         * PointRange, PointRangeDonor and ElementRange: [Idim, 2].  The
-         * dim_vals[1]>0 check above allows any positive npts, not just 2, so
-         * a corrupted node declaring npts=1 (or any value other than 2)
-         * passes it and this loop then reads pnts[i+Idim] out of the array
-         * actually allocated (sized to the node's real, smaller npts) --
-         * confirmed under AddressSanitizer as a genuine heap-buffer-overflow
-         * read, not merely a logic error silently computing a wrong count.
-         * Every caller of cgi_read_ptset (1to1 connectivity, holes, BC
-         * datasets, subregions, and a FlowSolution_t's own ptset outside the
-         * InterpolationPoints path, which has a separate, narrower check of
-         * its own in cgi_ptset_range) funnels through this one function, so
-         * fixing it here closes the gap for all of them at once rather than
-         * requiring each call site to defend itself. */
-        if (dim_vals[0] != Idim || dim_vals[1] != 2) {
-            cgi_error("Invalid definition of point set '%s' (type=%s): "
-                      "expected shape [%d, 2], got [%" PRIdCGSIZE ", %"
-                      PRIdCGSIZE "]", ptset->name,
-                      PointSetTypeName[ptset->type], Idim,
-                      dim_vals[0], dim_vals[1]);
-            return CG_ERROR;
-        }
      /* read points to calculate size_of_patch */
+        /* A range holds two corners of rdim values each. Use the node's
+           own rdim rather than Idim, which can be stale outside a zone,
+           and check the shape before reading the second corner. */
         int i;
-        cgsize_t size=1;
-        for (i=0; i<ndim; i++) size*=dim_vals[i];
-        if (size<=0) {
-            cgi_error("Error reading node %s",ptset->name);
+        cgsize_t rdim = dim_vals[0];
+        if (dim_vals[1] != 2) {
+            cgi_error("Invalid definition of point set '%s' (type=%s): "
+                      "expected shape [%" PRIdCGSIZE ", 2], got [%"
+                      PRIdCGSIZE ", %" PRIdCGSIZE "]", ptset->name,
+                      PointSetTypeName[ptset->type], rdim,
+                      dim_vals[0], dim_vals[1]);
             return CG_ERROR;
         }
         if (0 == strcmp(ptset->data_type,"I8")) {
             cglong_t total = 1;
-            cglong_t *pnts = CGNS_NEW(cglong_t, size);
+            cglong_t *pnts = CGNS_NEW(cglong_t, 2*rdim);
             if (cgio_read_all_data_type(cg->cgio, ptset->id, ptset->data_type, pnts)) {
                 cg_io_error("cgio_read_all_data_type");
+                CGNS_FREE(pnts);
                 return CG_ERROR;
             }
 #if CG_SIZEOF_SIZE == 32
-            if (cgio_check_dimensions(2*Idim, pnts)) {
+            if (cgio_check_dimensions((int)(2*rdim), pnts)) {
                 cg_io_error("cgio_check_dimensions");
+                CGNS_FREE(pnts);
                 return CG_ERROR;
             }
 #endif
-            // Compute size
-            for (i=0; i<Idim; i++) total *= (pnts[i+Idim]-pnts[i]+1);
+            for (i=0; i<rdim; i++) total *= (pnts[i+rdim]-pnts[i]+1);
             CGNS_FREE(pnts);
 #if CG_SIZEOF_SIZE == 32
             if (total > CG_MAX_INT32) {
@@ -4193,14 +4176,15 @@ int cgi_read_ptset(double parent_id, cgns_ptset *ptset)
             ptset->size_of_patch = (cgsize_t)total;
         }
         else if (0 == strcmp(ptset->data_type,"I4")) {
-            int *pnts = CGNS_NEW(int, size);
+            int *pnts = CGNS_NEW(int, 2*rdim);
             if (cgio_read_all_data_type(cg->cgio, ptset->id, ptset->data_type, pnts)) {
                 cg_io_error("cgio_read_all_data_type");
+                CGNS_FREE(pnts);
                 return CG_ERROR;
             }
             // Compute size
             ptset->size_of_patch = 1;
-            for (i=0; i<Idim; i++) ptset->size_of_patch *= (pnts[i+Idim]-pnts[i]+1);
+            for (i=0; i<rdim; i++) ptset->size_of_patch *= (pnts[i+rdim]-pnts[i]+1);
             CGNS_FREE(pnts);
         }
         else {
@@ -9521,7 +9505,25 @@ int cgi_check_location(int dim, CGNS_ENUMT(ZoneType_t) type,
 
 int cgi_read_int_data(double id, char_33 data_type, cgsize_t cnt, cgsize_t *data)
 {
-    cgsize_t n;
+    cgsize_t n, dims[CGIO_MAX_DIMENSIONS];
+    cglong_t nvals = 1;
+    int ndim;
+
+    /* The node is read whole into a buffer of cnt values, so it must
+       not hold more than that. Callers compute cnt from the expected
+       shape, which a malformed file need not match. */
+    if (cgio_get_dimensions(cg->cgio, id, &ndim, dims)) {
+        cg_io_error("cgio_get_dimensions");
+        return CG_ERROR;
+    }
+    for (n = 0; n < ndim; n++) {
+        if (dims[n] < 0 || (dims[n] > 0 && nvals > cnt / dims[n])) {
+            cgi_error("node holds more data than expected (%" PRIdCGSIZE
+                      " values)", cnt);
+            return CG_ERROR;
+        }
+        nvals *= dims[n];
+    }
 
 #if CG_SIZEOF_SIZE == 64
     if (0 == strcmp(data_type, "I4")) {
