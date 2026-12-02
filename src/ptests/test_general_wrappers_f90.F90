@@ -18,7 +18,9 @@
 !3. This notice may not be removed or altered from any source distribution.
 !-------------------------------------------------------------------------
 !
-! Tests Fortran wrappers cgp_*_general_write_data and cgp_*_general_read_data
+! Tests Fortran wrappers cgp_*_general_write_data and cgp_*_general_read_data,
+! and cgp_sol_characteristic_length_write_data_f (CPEX-0045), including a rank
+! that contributes no data.
 !
 
 PROGRAM test_general_wrappers
@@ -284,6 +286,13 @@ PROGRAM test_general_wrappers
 
   CALL test_3d_arrays(commrank, commsize, test_passed)
 
+  !---------------------------------------------------------------------------
+  ! Test 8: cgp_sol_characteristic_length_write_data_f
+  !---------------------------------------------------------------------------
+  IF (commrank .EQ. 0) PRINT *, 'Testing cgp_sol_characteristic_length_write_data_f...'
+
+  CALL test_charlen_write_data(commrank, commsize, test_passed)
+
   ! Report results
   IF (test_passed .EQ. 1) THEN
      IF (commrank .EQ. 0) THEN
@@ -541,3 +550,167 @@ SUBROUTINE test_3d_arrays(commrank, commsize, test_passed)
   IF (commrank .EQ. 0) PRINT *, '  3D rank array test passed!'
 
 END SUBROUTINE test_3d_arrays
+
+!---------------------------------------------------------------------------
+! cgp_sol_characteristic_length_write_data_f: every rank but the last writes
+! its own contiguous element range; the last rank owns nothing and omits h_e,
+! which the binding passes to C as NULL.  The call is collective, so the empty
+! rank must still make it.  Every rank then reads the whole array back with
+! cg_sol_characteristic_length_read_f and checks all of it, including the
+! ranges other ranks wrote.
+!---------------------------------------------------------------------------
+SUBROUTINE test_charlen_write_data(commrank, commsize, test_passed)
+  USE mpi
+  USE ISO_C_BINDING
+  USE CGNS
+  USE testing_utils
+  IMPLICIT NONE
+
+#include "cgnstypes_f03.h"
+
+  INTEGER, INTENT(IN) :: commrank, commsize
+  INTEGER, INTENT(INOUT) :: test_passed
+
+  INTEGER, PARAMETER :: EPR = 5      ! elements per writing rank
+  INTEGER, PARAMETER :: NSC = 3      ! per-axis factors (PhysDim)
+  INTEGER, PARAMETER :: NVERT = 8
+
+  INTEGER :: fn, B, Z, C, S, sec, fam, si, ierr, i, k, axis, nwriters
+  INTEGER :: nscale, local_bad, total_bad
+  INTEGER(cgsize_t) :: sz(3), total_elems, rmin, rmax, numElements, g
+  INTEGER(cgsize_t), ALLOCATABLE :: conn(:)
+  REAL(C_DOUBLE) :: coord(NVERT), h(NSC*EPR)
+  REAL(C_DOUBLE), ALLOCATABLE :: back(:)
+  LOGICAL :: writer
+  CHARACTER(LEN=32) :: filename
+
+  ! With one process there is no empty rank to exercise; it writes everything.
+  nwriters = MAX(commsize - 1, 1)
+  writer = commrank .LT. nwriters
+  total_elems = INT(nwriters, cgsize_t) * EPR
+  rmin = INT(commrank, cgsize_t) * EPR + 1
+  rmax = rmin + EPR - 1
+
+  DO i = 1, NVERT
+     coord(i) = REAL(i - 1, C_DOUBLE)
+  END DO
+  ALLOCATE(conn(8 * total_elems))
+  DO g = 1, 8 * total_elems
+     conn(g) = MOD(g - 1, INT(NVERT, cgsize_t)) + 1
+  END DO
+  DO k = 1, EPR
+     DO axis = 1, NSC
+        h(NSC*(k-1) + axis) = charlen_value(rmin + k - 1, axis)
+     END DO
+  END DO
+
+  filename = 'test_charlen_write_data_f90.cgns'
+  CALL cgp_open_f(filename, CG_MODE_WRITE, fn, ierr)
+  IF (ierr .NE. CG_OK) CALL cgp_error_exit_f()
+
+  ! Node creation is collective with identical arguments on every rank.
+  CALL cg_base_write_f(fn, 'Base', 3, 3, B, ierr)
+  IF (ierr .NE. CG_OK) CALL cgp_error_exit_f()
+  sz(1) = NVERT
+  sz(2) = total_elems
+  sz(3) = 0
+  CALL cg_zone_write_f(fn, B, 'Zone', sz, CGNS_ENUMV(Unstructured), Z, ierr)
+  IF (ierr .NE. CG_OK) CALL cgp_error_exit_f()
+  CALL cg_coord_write_f(fn, B, Z, CGNS_ENUMV(RealDouble), 'CoordinateX', coord, C, ierr)
+  IF (ierr .NE. CG_OK) CALL cgp_error_exit_f()
+  CALL cg_coord_write_f(fn, B, Z, CGNS_ENUMV(RealDouble), 'CoordinateY', coord, C, ierr)
+  IF (ierr .NE. CG_OK) CALL cgp_error_exit_f()
+  CALL cg_coord_write_f(fn, B, Z, CGNS_ENUMV(RealDouble), 'CoordinateZ', coord, C, ierr)
+  IF (ierr .NE. CG_OK) CALL cgp_error_exit_f()
+  CALL cg_section_write_f(fn, B, Z, 'Hexas', CGNS_ENUMV(HEXA_8), 1_cgsize_t, &
+       total_elems, 0, conn, sec, ierr)
+  IF (ierr .NE. CG_OK) CALL cgp_error_exit_f()
+
+  ! CartesianMonomialsPascal is what makes CharacteristicLength meaningful.
+  CALL cg_family_write_f(fn, B, 'CartFam', fam, ierr)
+  IF (ierr .NE. CG_OK) CALL cgp_error_exit_f()
+  CALL cg_goto_f(fn, B, ierr, 'Zone_t', Z, 'end')
+  IF (ierr .NE. CG_OK) CALL cgp_error_exit_f()
+  CALL cg_famname_write_f('CartFam', ierr)
+  IF (ierr .NE. CG_OK) CALL cgp_error_exit_f()
+  CALL cg_solution_interpolation_write_f(fn, B, fam, 'Hex_P0', CGNS_ENUMV(HEXA_8), &
+       0, 0, CGNS_ENUMV(CartesianMonomialsPascal), si, ierr)
+  IF (ierr .NE. CG_OK) CALL cgp_error_exit_f()
+
+  CALL cg_sol_write_f(fn, B, Z, 'FS', CGNS_ENUMV(InterpolationPoints), S, ierr)
+  IF (ierr .NE. CG_OK) CALL cgp_error_exit_f()
+  CALL cg_sol_interpolation_degree_write_f(fn, B, Z, S, 0, 0, ierr)
+  IF (ierr .NE. CG_OK) CALL cgp_error_exit_f()
+
+  CALL cg_sol_characteristic_length_create_f(fn, B, Z, S, NSC, total_elems, ierr)
+  IF (ierr .NE. CG_OK) CALL cgp_error_exit_f()
+
+  ! The call under test.  The empty rank omits h_e, so ier goes by keyword.
+  IF (writer) THEN
+     CALL cgp_sol_characteristic_length_write_data_f(fn, B, Z, S, NSC, &
+          rmin, rmax, h, ierr)
+  ELSE
+     CALL cgp_sol_characteristic_length_write_data_f(fn, B, Z, S, NSC, &
+          0_cgsize_t, 0_cgsize_t, ier=ierr)
+  END IF
+  IF (ierr .NE. CG_OK) THEN
+     PRINT *, 'FAILED: cgp_sol_characteristic_length_write_data_f on rank', commrank
+     CALL cgp_error_exit_f()
+  END IF
+
+  CALL cgp_close_f(fn, ierr)
+  IF (ierr .NE. CG_OK) CALL cgp_error_exit_f()
+  CALL MPI_Barrier(MPI_COMM_WORLD, ierr)
+
+  CALL cgp_open_f(filename, CG_MODE_READ, fn, ierr)
+  IF (ierr .NE. CG_OK) CALL cgp_error_exit_f()
+
+  local_bad = 0
+  ALLOCATE(back(NSC * total_elems))
+  back = -1.0_C_DOUBLE
+  nscale = -1
+  numElements = -1
+  CALL cg_sol_characteristic_length_read_f(fn, 1, 1, 1, nscale, numElements, back, ierr)
+  IF (ierr .NE. CG_OK) THEN
+     PRINT *, 'FAILED: cg_sol_characteristic_length_read_f on rank', commrank
+     CALL cgp_error_exit_f()
+  END IF
+  IF (nscale .NE. NSC .OR. numElements .NE. total_elems) THEN
+     PRINT *, 'FAILED: charlen shape nscale=', nscale, ' numElements=', numElements
+     local_bad = local_bad + 1
+  ELSE
+     ! nscale is the fast axis: element g, axis a is at (g-1)*NSC + a.
+     DO g = 1, total_elems
+        DO axis = 1, NSC
+           IF (.NOT. check_eq(back((g-1)*NSC + axis), charlen_value(g, axis))) THEN
+              IF (local_bad .LT. 10) PRINT *, 'FAILED: charlen elem', g, 'axis', axis, &
+                   'expected', charlen_value(g, axis), 'got', back((g-1)*NSC + axis)
+              local_bad = local_bad + 1
+           END IF
+        END DO
+     END DO
+  END IF
+  DEALLOCATE(back, conn)
+
+  CALL cgp_close_f(fn, ierr)
+  IF (ierr .NE. CG_OK) CALL cgp_error_exit_f()
+
+  CALL MPI_Allreduce(local_bad, total_bad, 1, MPI_INTEGER, MPI_SUM, MPI_COMM_WORLD, ierr)
+  IF (total_bad .NE. 0) THEN
+     test_passed = 0
+  ELSE IF (commrank .EQ. 0) THEN
+     PRINT *, '  CharacteristicLength parallel write (one empty rank) passed!'
+  END IF
+
+CONTAINS
+
+  ! Pure function of the global element index and axis, so any rank can
+  ! evaluate it for a range it did not write.
+  REAL(C_DOUBLE) FUNCTION charlen_value(gelem, ax)
+    INTEGER(cgsize_t), INTENT(IN) :: gelem
+    INTEGER, INTENT(IN) :: ax
+    charlen_value = 1.0_C_DOUBLE + REAL(gelem, C_DOUBLE) * 0.25_C_DOUBLE &
+         + REAL(ax - 1, C_DOUBLE) * 0.0625_C_DOUBLE
+  END FUNCTION charlen_value
+
+END SUBROUTINE test_charlen_write_data

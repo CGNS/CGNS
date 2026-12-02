@@ -32,7 +32,7 @@
 
       character(len=32) :: fname
       character(len=33) :: einterpName, sinterpName
-      integer :: etyperead, ityperead, einterptype
+      integer(cgenum_t) :: etyperead, ityperead, einterptype
 
       fname = 'high_order_f.cgns'
 

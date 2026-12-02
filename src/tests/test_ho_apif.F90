@@ -15,6 +15,7 @@
 !   cg_sol_ptset_write_f / _info_f / _read_f
 !   cg_sol_characteristic_length_write_f / _read_f  (including the shape-only
 !       query, reachable now that h_e is OPTIONAL)
+!   cg_InterpolationTypeName_f / cg_ControlPointDistributionName_f
 !
 #include "cgnstypes_f03.h"
       program test_ho_apif
@@ -24,7 +25,8 @@
 
       integer :: cgfile, cgbase, cgzone, cgfam, cgsec, cgcoord
       integer :: cgei, cgsi, cgsm, cgsol, ierr
-      integer :: dist, itype, snfound, nscale
+      integer(cgenum_t) :: dist, itype
+      integer :: snfound, nscale
       integer :: i, j, k
       integer(cgsize_t) :: isize(3), ielem(16), nelem
       integer(cgsize_t) :: prange(2), pread(2), npnts
@@ -34,6 +36,18 @@
       real(dp) :: coeff(6)
       real(dp) :: hwrite(4), hread(4)
       integer :: failures
+      integer :: ival
+      character(len=32) :: ename
+      character(len=4) :: shortname
+!     Copied from the C name tables in cgnslib.c, not from the Fortran DATA
+!     arrays, so a drift between the two is caught.
+      character(len=32), parameter :: itnames(0:5) = [character(len=32) :: &
+     &     'Null', 'UserDefined', 'ParametricLagrange', &
+     &     'ParametricMonomialsPascal', 'CartesianMonomialsPascal', &
+     &     'IsoParametric']
+      character(len=32), parameter :: cpdnames(0:5) = [character(len=32) :: &
+     &     'Null', 'UserDefined', 'GaussLobattoLegendre', 'Equidistant', &
+     &     'GaussLegendre', 'WarpAndBlend']
 
       failures = 0
 
@@ -259,6 +273,62 @@
 
       call cg_close_f(cgfile, ierr)
       if (ierr .ne. CG_OK) call cg_error_exit_f
+
+! ---- enumeration name accessors ------------------------------------------
+      k = failures
+      do ival = 0, 5
+        ename = '?'
+        call cg_InterpolationTypeName_f(INT(ival,cgenum_t), ename, ierr)
+        if (ierr .ne. CG_OK .or. ename .ne. itnames(ival) .or. &
+     &      ename .ne. InterpolationTypeName(ival)) then
+          write(*,*) 'ERROR: cg_InterpolationTypeName_f(', ival, ') = "', &
+     &               trim(ename), '" ier=', ierr
+          failures = failures + 1
+        endif
+        ename = '?'
+        call cg_ControlPointDistributionName_f(INT(ival,cgenum_t), ename, ierr)
+        if (ierr .ne. CG_OK .or. ename .ne. cpdnames(ival) .or. &
+     &      ename .ne. ControlPointDistributionName(ival)) then
+          write(*,*) 'ERROR: cg_ControlPointDistributionName_f(', ival, &
+     &               ') = "', trim(ename), '" ier=', ierr
+          failures = failures + 1
+        endif
+      enddo
+!     enum-valued arguments, as a caller would actually pass them
+      call cg_InterpolationTypeName_f(CGNS_ENUMV(IsoParametric), ename, ierr)
+      if (ierr .ne. CG_OK .or. ename .ne. 'IsoParametric') then
+        write(*,*) 'ERROR: cg_InterpolationTypeName_f(IsoParametric) = "', &
+     &             trim(ename), '"'
+        failures = failures + 1
+      endif
+      call cg_ControlPointDistributionName_f(CGNS_ENUMV(WarpAndBlend), &
+     &                                       ename, ierr)
+      if (ierr .ne. CG_OK .or. ename .ne. 'WarpAndBlend') then
+        write(*,*) 'ERROR: cg_ControlPointDistributionName_f(WarpAndBlend) = "', &
+     &             trim(ename), '"'
+        failures = failures + 1
+      endif
+!     out of range: C returns "<invalid>" without an error; the wrapper reports it
+      call cg_InterpolationTypeName_f(6_cgenum_t, ename, ierr)
+      if (ierr .ne. CG_ERROR) then
+        write(*,*) 'ERROR: cg_InterpolationTypeName_f(6) ier=', ierr
+        failures = failures + 1
+      endif
+      call cg_ControlPointDistributionName_f(-1_cgenum_t, ename, ierr)
+      if (ierr .ne. CG_ERROR) then
+        write(*,*) 'ERROR: cg_ControlPointDistributionName_f(-1) ier=', ierr
+        failures = failures + 1
+      endif
+!     a buffer too short for the name is an error, with the name truncated
+      call cg_ControlPointDistributionName_f(CGNS_ENUMV(GaussLegendre), &
+     &                                       shortname, ierr)
+      if (ierr .ne. CG_ERROR .or. shortname .ne. 'Gaus') then
+        write(*,*) 'ERROR: short buffer: "', shortname, '" ier=', ierr
+        failures = failures + 1
+      endif
+      if (failures .eq. k) then
+        write(*,*) '  enumeration name accessors OK'
+      endif
 
       if (failures .ne. 0) then
         write(*,*) 'FAILED: ', failures, ' error(s)'

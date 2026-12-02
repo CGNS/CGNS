@@ -4470,6 +4470,7 @@ MODULE cgns
 #endif
 
   PRIVATE cg_configure_ptr, cg_configure_funptr
+  PRIVATE cg_c_name_to_f
   PRIVATE cg_get_type_c_int, cg_get_type_c_long_long, cg_get_type_c_float, cg_get_type_c_double
 
 CONTAINS
@@ -4536,6 +4537,40 @@ CONTAINS
       start, end, elements, offsets))
 
   END SUBROUTINE cgp_poly_elements_write_data_f
+
+!DEC$if defined(BUILD_CGNS_DLL)
+!DEC$ATTRIBUTES DLLEXPORT :: cgp_sol_characteristic_length_write_data_f
+!DEC$endif
+  SUBROUTINE cgp_sol_characteristic_length_write_data_f(fn, B, Z, S, nscale, &
+                                                        rmin, rmax, h_e, ier)
+    !! Collective.  The array must already exist (cg_sol_characteristic_length_create_f).
+    !! h_e is OPTIONAL: a rank that contributes no data omits it (pass ier by
+    !! keyword), which passes a null pointer through; rmin and rmax are then ignored.
+    IMPLICIT NONE
+    INTEGER, INTENT(IN) :: fn, B, Z, S, nscale
+    INTEGER(cgsize_t), INTENT(IN) :: rmin, rmax
+    REAL(C_DOUBLE), INTENT(IN), OPTIONAL, TARGET :: h_e(*)
+    INTEGER, INTENT(OUT) :: ier
+    TYPE(C_PTR) :: c_h
+    INTERFACE
+      INTEGER(C_INT) FUNCTION cgp_sol_characteristic_length_write_data &
+          (fn, B, Z, S, nscale, rmin, rmax, h_e) &
+          BIND(C, name="cgp_sol_characteristic_length_write_data")
+        IMPORT :: C_INT, C_PTR, cgsize_t
+        IMPLICIT NONE
+        INTEGER(C_INT), VALUE, INTENT(IN) :: fn, B, Z, S, nscale
+        INTEGER(cgsize_t), VALUE, INTENT(IN) :: rmin, rmax
+        TYPE(C_PTR), VALUE :: h_e
+      END FUNCTION cgp_sol_characteristic_length_write_data
+    END INTERFACE
+    IF (PRESENT(h_e)) THEN
+      c_h = C_LOC(h_e(1))
+    ELSE
+      c_h = C_NULL_PTR
+    END IF
+    ier = INT(cgp_sol_characteristic_length_write_data(INT(fn,C_INT), INT(B,C_INT), &
+              INT(Z,C_INT), INT(S,C_INT), INT(nscale,C_INT), rmin, rmax, c_h))
+  END SUBROUTINE cgp_sol_characteristic_length_write_data_f
 
 #endif
 
@@ -5618,13 +5653,89 @@ CONTAINS
     dist = c_dist
   END SUBROUTINE cg_solution_interpolation_distribution_read_f
 
+! - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - *
+!  Enumeration name accessors (CPEX-0045 Fortran Bindings)              *
+! - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - *
+
+! Copies the NUL-terminated C string at cstr into name, blank-padded.  The C
+! name accessors return "<invalid>" for an out-of-range enumerator without
+! setting an error, so that string is reported as CG_ERROR here.  A name that
+! does not fit in LEN(name) is also CG_ERROR, with name left truncated.
+  SUBROUTINE cg_c_name_to_f(cstr, name, ier)
+    IMPLICIT NONE
+    TYPE(C_PTR), INTENT(IN) :: cstr
+    CHARACTER(LEN=*), INTENT(OUT) :: name
+    INTEGER, INTENT(OUT) :: ier
+    CHARACTER(KIND=C_CHAR), DIMENSION(:), POINTER :: chars
+    INTEGER, PARAMETER :: MAXCHARS = 1024
+    INTEGER :: n, i
+
+    name = ' '
+    IF (.NOT. C_ASSOCIATED(cstr)) THEN
+      ier = CG_ERROR
+      RETURN
+    END IF
+    CALL C_F_POINTER(cstr, chars, [MAXCHARS])
+    n = 0
+    DO WHILE (n < MAXCHARS)
+      IF (chars(n+1) == C_NULL_CHAR) EXIT
+      n = n + 1
+    END DO
+    DO i = 1, MIN(n, LEN(name))
+      name(i:i) = chars(i)
+    END DO
+    ier = CG_OK
+    IF (n > LEN(name)) ier = CG_ERROR
+    IF (name == '<invalid>') ier = CG_ERROR
+  END SUBROUTINE cg_c_name_to_f
+
+!DEC$if defined(BUILD_CGNS_DLL)
+!DEC$ATTRIBUTES DLLEXPORT :: cg_InterpolationTypeName_f
+!DEC$endif
+  SUBROUTINE cg_InterpolationTypeName_f(type, name, ier)
+    !! name should be CHARACTER(LEN=32); see cg_c_name_to_f for ier.
+    IMPLICIT NONE
+    INTEGER(cgenum_t), INTENT(IN) :: type
+    CHARACTER(LEN=*), INTENT(OUT) :: name
+    INTEGER, INTENT(OUT) :: ier
+    INTERFACE
+      TYPE(C_PTR) FUNCTION cg_InterpolationTypeName(type) &
+          BIND(C, name="cg_InterpolationTypeName")
+        IMPORT :: C_PTR, cgenum_t
+        IMPLICIT NONE
+        INTEGER(cgenum_t), VALUE :: type
+      END FUNCTION cg_InterpolationTypeName
+    END INTERFACE
+    CALL cg_c_name_to_f(cg_InterpolationTypeName(type), name, ier)
+  END SUBROUTINE cg_InterpolationTypeName_f
+
+!DEC$if defined(BUILD_CGNS_DLL)
+!DEC$ATTRIBUTES DLLEXPORT :: cg_ControlPointDistributionName_f
+!DEC$endif
+  SUBROUTINE cg_ControlPointDistributionName_f(dist, name, ier)
+    !! name should be CHARACTER(LEN=32); see cg_c_name_to_f for ier.
+    IMPLICIT NONE
+    INTEGER(cgenum_t), INTENT(IN) :: dist
+    CHARACTER(LEN=*), INTENT(OUT) :: name
+    INTEGER, INTENT(OUT) :: ier
+    INTERFACE
+      TYPE(C_PTR) FUNCTION cg_ControlPointDistributionName(dist) &
+          BIND(C, name="cg_ControlPointDistributionName")
+        IMPORT :: C_PTR, cgenum_t
+        IMPLICIT NONE
+        INTEGER(cgenum_t), VALUE :: dist
+      END FUNCTION cg_ControlPointDistributionName
+    END INTERFACE
+    CALL cg_c_name_to_f(cg_ControlPointDistributionName(dist), name, ier)
+  END SUBROUTINE cg_ControlPointDistributionName_f
+
 !DEC$if defined(BUILD_CGNS_DLL)
 !DEC$ATTRIBUTES DLLEXPORT :: cg_element_interpolation_type_read_f
 !DEC$endif
   SUBROUTINE cg_element_interpolation_type_read_f(fn, B, fam, en, it, ier)
     IMPLICIT NONE
     INTEGER, INTENT(IN) :: fn, B, fam, en
-    INTEGER, INTENT(OUT) :: it
+    INTEGER(cgenum_t), INTENT(OUT) :: it
     INTEGER, INTENT(OUT) :: ier
     INTEGER(cgenum_t) :: c_it
     INTERFACE
@@ -5639,7 +5750,7 @@ CONTAINS
     END INTERFACE
     ier = INT(cg_element_interpolation_type_read(INT(fn,C_INT), INT(B,C_INT), &
               INT(fam,C_INT), INT(en,C_INT), c_it))
-    it = INT(c_it)
+    it = c_it
   END SUBROUTINE cg_element_interpolation_type_read_f
 
 !DEC$if defined(BUILD_CGNS_DLL)
