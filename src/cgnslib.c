@@ -8322,6 +8322,14 @@ int cg_sol_write(int fn, int B, int Z, const char * solname,
         cgi_error ("GridLocation [IJK]FaceCenter only valid for Structured grid");
         return CG_ERROR;
     }
+    /* CPEX-0045: the field length is a sum over an element list, which a
+     * Structured zone does not have (the same rule cgi_check_location applies
+     * on the point-set and GridLocation paths). */
+    if (zone->type == CGNS_ENUMV(Structured) &&
+        location == CGNS_ENUMV(InterpolationPoints)) {
+        cgi_error("GridLocation InterpolationPoints is not valid for a Structured zone");
+        return CG_ERROR;
+    }
 
      /* Overwrite a FlowSolution_t Node: */
     for (index=0; index<zone->nsols; index++) {
@@ -8402,29 +8410,28 @@ static int cgi_sol_size(int fn, int B, int Z, int S,
     sol = cgi_get_sol(cg, B, Z, S);
     if (sol==0) return CG_ERROR;
 
+    if (sol->location == CGNS_ENUMV(InterpolationPoints) &&
+        sol->spatialDegree < 0) {
+        cgi_error("FlowSolution: InterpolationPoints solution requires an InterpolationDegrees child node");
+        return CG_ERROR;
+    }
+
     if (sol->ptset == NULL) {
         cgns_zone *zone = &cg->base[B-1].zone[Z-1];
         const cgns_family *hofam = cgi_ho_find_family(&cg->base[B-1], zone->family_name);
         *data_dim = zone->index_dim;
 
         /* CPEX 045 */
-        /* Determine data size (HO solution case) */
-        if ( sol->location == CGNS_ENUMV(InterpolationPoints) ) {
-
-            if (sol->spatialDegree < 0)
-            {
-                cgi_error("FlowSolution: InterpolationPoints solution requires an InterpolationDegrees child node");
-                return CG_ERROR;
-            }
-
+        /* Determine data size.  The interpolation clause of DataSize() keys on
+         * InterpolationDegrees, not on GridLocation (cgi_sol_has_ho_basis). */
+        if (cgi_sol_has_ho_basis(sol, zone)) {
+            /* DataDimension() is 1 for a high-order block. */
+            *data_dim = 1;
             ret = cgi_ho_datasize(zone->index_dim,cg->base[B-1].cell_dim,zone,hofam,sol->spatialDegree,
                                   sol->temporalDegree, dim_vals);
             if (ret == CG_NODE_NOT_FOUND) {
-              cgi_error("GridLocation=InterpolationPoints field length is defined by the "
-                        "SolutionInterpolation_t matching each element, but none was found: "
-                        "the zone needs a FamilyName_t naming a Family_t that carries a "
-                        "SolutionInterpolation_t for the element type at degree (%d,%d)",
-                        sol->spatialDegree, sol->temporalDegree);
+              /* A writer must be able to resolve every element's basis. */
+              cgi_ho_report_unsizable(sol, zone, hofam, 1);
               return CG_ERROR;
             }
             if (ret != CG_OK) {
@@ -8443,7 +8450,7 @@ static int cgi_sol_size(int fn, int B, int Z, int S,
         *data_dim = 1;
         dim_vals[0] = sol->ptset->size_of_patch;
         /* CPEX 045 */
-        if ( sol->location == CGNS_ENUMV(InterpolationPoints) ) {
+        if (cgi_sol_has_ho_basis(sol, &cg->base[B-1].zone[Z-1])) {
           cgns_zone *zone = &cg->base[B-1].zone[Z-1];
           const cgns_family *hofam = cgi_ho_find_family(&cg->base[B-1], zone->family_name);
           // Override based on range
@@ -8456,10 +8463,7 @@ static int cgi_sol_size(int fn, int B, int Z, int S,
             ret = cgi_ho_datasize_range(zone->index_dim,cg->base[B-1].cell_dim,zone,hofam,sol->spatialDegree,
                               sol->temporalDegree, range_min[0], range_max[0], &dim_vals[0]);
             if (ret == CG_NODE_NOT_FOUND) {
-              cgi_error("GridLocation=InterpolationPoints field length requires a "
-                        "SolutionInterpolation_t for the listed elements at degree (%d,%d); "
-                        "none was found via the zone's FamilyName_t",
-                        sol->spatialDegree, sol->temporalDegree);
+              cgi_ho_report_unsizable(sol, zone, hofam, 1);
               return CG_ERROR;
             }
             if (ret != CG_OK) {
@@ -8509,10 +8513,7 @@ static int cgi_sol_size(int fn, int B, int Z, int S,
                                       sol->ptset->npts, &dim_vals[0]);
               CGNS_FREE(pnts);
               if (ret == CG_NODE_NOT_FOUND) {
-                cgi_error("GridLocation=InterpolationPoints field length requires a "
-                          "SolutionInterpolation_t for the listed elements at degree (%d,%d); "
-                          "none was found via the zone's FamilyName_t",
-                          sol->spatialDegree, sol->temporalDegree);
+                cgi_ho_report_unsizable(sol, zone, hofam, 1);
                 return CG_ERROR;
               }
               if (ret != CG_OK) {
@@ -8937,6 +8938,24 @@ int cg_sol_interpolation_degree_write(int fn, int B, int Z, int S,
         return CG_ERROR;
     }
 
+    /* The cap above is necessary, not sufficient: the normative limit is that
+     * the per-element degree-of-freedom count be representable (CPEX-0045
+     * S Degree limits).  Which basis applies is decided per element by the
+     * family, but every basis this standard defines has at least the modal
+     * count C(p+d,d)*(q+1), d = CellDimension, so if even that overflows no
+     * conforming SolutionInterpolation_t can describe this block.  Exact
+     * per-type counts are checked by cg_solution_interpolation_write. */
+    {
+        static const CGNS_ENUMT(ElementType_t) simplex[4] = {
+            CGNS_ENUMV(NODE), CGNS_ENUMV(BAR_2), CGNS_ENUMV(TRI_3),
+            CGNS_ENUMV(TETRA_4) };
+        int cdim = cg->base[B-1].cell_dim, dofs;
+        if (cdim >= 1 && cdim <= 3 &&
+            cg_solution_monomial_size(simplex[cdim], spatialDegree,
+                                      temporalDegree, &dofs) != CG_OK)
+            return CG_ERROR;
+    }
+
     /* No constraint couples the two degrees.  SpatialDegree = 0 with
      * TemporalDegree = q describes a per-element value constant in space and
      * varying in time -- an unsteady finite-volume solution -- with
@@ -9267,6 +9286,41 @@ int cg_sol_characteristic_length_read(int fn, int B, int Z, int S,
     return CG_OK;
 }
 
+/* CPEX-0045: CharacteristicLength (and its InterpolationMetadata container) is
+ * required when the solution's SolutionInterpolation_t is
+ * CartesianMonomialsPascal and absent otherwise.  The writers accept it only
+ * on a high-order FlowSolution_t whose zone family carries a
+ * CartesianMonomialsPascal node at the solution's degrees, so InterpolationDegrees
+ * and the family's SolutionInterpolation_t must be written first. */
+static int cgi_check_charlen_allowed(int B, int Z, const cgns_sol *sol)
+{
+    const cgns_zone *zone = &cg->base[B-1].zone[Z-1];
+    const cgns_family *fam;
+    int n;
+
+    if (!cgi_sol_has_ho_basis(sol, zone)) {
+        cgi_error("CharacteristicLength is valid only on a high-order "
+                  "FlowSolution_t; write InterpolationDegrees for '%s' first",
+                  sol->name);
+        return CG_ERROR;
+    }
+    fam = cgi_ho_find_family(&cg->base[B-1], zone->family_name);
+    if (fam != NULL) {
+        for (n = 0; n < fam->nsolutioninterpolation; n++) {
+            const cgns_solutionInterpolation *si = &fam->solutioninterpolations[n];
+            if (si->spatialDegree == sol->spatialDegree &&
+                si->temporalDegree == sol->temporalDegree &&
+                si->interpolationName == CGNS_ENUMV(CartesianMonomialsPascal))
+                return CG_OK;
+        }
+    }
+    cgi_error("CharacteristicLength is valid only when the solution's "
+              "SolutionInterpolation_t is CartesianMonomialsPascal; the zone "
+              "family has none at degree (%d,%d) for FlowSolution_t '%s'",
+              sol->spatialDegree, sol->temporalDegree, sol->name);
+    return CG_ERROR;
+}
+
 /**
  * \ingroup FlowSolution
  * \brief Create an empty CharacteristicLength array at its full extent.
@@ -9326,6 +9380,8 @@ int cg_sol_characteristic_length_create(int fn, int B, int Z, int S,
         return CG_ERROR;
     }
 
+    if (cgi_check_charlen_allowed(B, Z, sol)) return CG_ERROR;
+
     if (cgi_interp_metadata_node(sol, 1, &container_id)) return CG_ERROR;
 
     if (cgi_get_nodes(container_id, "DataArray_t", &nnodes, &ids))
@@ -9338,12 +9394,37 @@ int cg_sol_characteristic_length_create(int fn, int B, int Z, int S,
         }
         if (strcmp(nname, "CharacteristicLength") == 0) {
             found = 1;
+            node_id = ids[n];
             break;
         }
     }
     if (ids) CGNS_FREE(ids);
 
-    if (found) return CG_OK;   /* idempotent: contents left alone */
+    /* Idempotent -- every rank of a distributed writer calls this with the
+     * same arguments -- but only for the same shape.  An existing array of a
+     * different shape would make every later range write land in the wrong
+     * place, so it is an error rather than a silent success. */
+    if (found) {
+        int ndim;
+        cgsize_t have[CGIO_MAX_DIMENSIONS];
+        int same;
+        if (cgio_get_dimensions(cg->cgio, node_id, &ndim, have)) {
+            cg_io_error("cgio_get_dimensions");
+            return CG_ERROR;
+        }
+        if (nscale == 1)
+            same = (ndim == 1 && have[0] == numElements);
+        else
+            same = (ndim == 2 && have[0] == nscale && have[1] == numElements);
+        if (!same) {
+            cgi_error("CharacteristicLength already exists for FlowSolution_t "
+                      "'%s' with a different shape than (nscale=%d, "
+                      "numElements=%" PRIdCGSIZE ")", sol->name, nscale,
+                      numElements);
+            return CG_ERROR;
+        }
+        return CG_OK;   /* contents left alone */
+    }
 
     /* The array must be CONTIGUOUS, not the CG_COMPACT default.  A compact
      * dataset lives inside the HDF5 object header, so each rank's write
@@ -9659,6 +9740,8 @@ int cg_sol_characteristic_length_write(int fn, int B, int Z, int S,
             return CG_ERROR;
         }
     }
+
+    if (cgi_check_charlen_allowed(B, Z, sol)) return CG_ERROR;
 
     /* The factors live inside the InterpolationMetadata container, never
      * directly under the FlowSolution_t, so that they are not one of its
@@ -18365,6 +18448,39 @@ int cg_solution_interpolation_read(int fn, int bn, int fam, int sn , char * node
     return CG_OK;
 }
 
+/* Resolve the ElementInterpolation_t that an IsoParametric
+ * SolutionInterpolation_t refers to, for the family-level calls, which have no
+ * element.  CPEX-0045 resolves IsoParametric per element by exact tag; here
+ * the only tag is the basic one the solution node stores, so the reference is
+ * well posed only when exactly one mesh node shares that basic tag (v4 item
+ * 24).  Returns CG_OK with *match set; CG_NODE_NOT_FOUND when none does (the
+ * standard layout applies); CG_ERROR when several do, since picking one would
+ * depend on child order, which the SIDS does not constrain. */
+static int cgi_isoparam_mesh_node(const cgns_family *family,
+                                  const cgns_solutionInterpolation *es, int *match)
+{
+    CGNS_ENUMT(ElementType_t) basic, ebasic;
+    int n, nmatch = 0;
+
+    *match = -1;
+    if (cg_element_basic_element_type(es->type, &basic)) return CG_ERROR;
+    for (n = 0; n < family->nelementinterpolation; n++) {
+        if (cg_element_basic_element_type(family->elementinterpolations[n].type,
+                                          &ebasic)) continue;
+        if (ebasic != basic) continue;
+        if (nmatch++ == 0) *match = n;
+    }
+    if (nmatch > 1) {
+        cgi_error("SolutionInterpolation '%s' is IsoParametric and the family "
+                  "carries %d ElementInterpolation_t nodes of the %s family, so "
+                  "the control points it refers to are ambiguous; read the "
+                  "ElementInterpolation_t for the element's exact type instead",
+                  es->name, nmatch, cg_ElementTypeName(basic));
+        return CG_ERROR;
+    }
+    return nmatch == 1 ? CG_OK : CG_NODE_NOT_FOUND;
+}
+
 /**
  * \ingroup SolutionInterpolation
  * \brief Read Lagrange control points for solution interpolation
@@ -18392,8 +18508,19 @@ int cg_solution_interpolation_read(int fn, int bn, int fam, int sn , char * node
  * The array size must be determined first using cg_solution_lagrange_interpolation_size().
  *
  * **Memory Management:** The caller is responsible for allocating all non-NULL arrays
- * before calling this function. Each array must have size equal to the total cardinality
- * (spatial × temporal) returned by cg_solution_lagrange_interpolation_size().
+ * before calling this function. Size each array with
+ * cg_solution_interpolation_npoints_read(), which returns the number of points
+ * stored -- fewer than the complete space for a serendipity basis, and the
+ * resolved mesh node's count for an IsoParametric node.
+ * cg_solution_lagrange_interpolation_size() gives the complete-space count
+ * (spatial × temporal), an upper bound for a ParametricLagrange node.
+ *
+ * **IsoParametric:** the points of the ElementInterpolation_t the node refers to
+ * are returned.  CG_NODE_NOT_FOUND when nothing is stored (no mesh node shares
+ * the basic tag, or it is itself IsoParametric); CG_ERROR when several mesh
+ * nodes share it.  A stored degree that disagrees with the mesh node is ignored
+ * with a warning, unless the mesh node has more points than that degree implies,
+ * which is refused so that buffers sized from the degree are not overrun.
  *
  * **NULL Pointer Rules:**
  * - pu: Always required (cannot be NULL)
@@ -18425,7 +18552,7 @@ int cg_solution_interpolation_read(int fn, int bn, int fam, int sn , char * node
  * Example for QUAD_9 with temporal_degree=1:
  * \code
  * int npts;
- * cg_solution_lagrange_interpolation_size(QUAD_9, 2, 1, &npts);  // npts = 18
+ * cg_solution_interpolation_npoints_read(fn, bn, fam, 1, &npts);  // npts = 18
  * double *pu = malloc(npts * sizeof(double));
  * double *pv = malloc(npts * sizeof(double));
  * double *pt = malloc(npts * sizeof(double));
@@ -18459,94 +18586,53 @@ int cg_solution_interpolation_points_read(int fn, int bn, int fam, int sn ,
     /* Get lagrange Points array */
     cgns_array *lpts = es->lagrangePts;
 
-    /* CPEX-0045: an IsoParametric solution takes the mesh basis, and the
-     * referenced ElementInterpolation_t is required to exist in the family.  The
-     * control points therefore *are* in the file, one documented indirection
-     * away, and the indirection is what IsoParametric means -- so resolve the
-     * reference and return that node's points rather than reporting this node's
-     * own lack of an array.  This differs from the mesh-side call, where an
-     * IsoParametric node has no points stored anywhere.
+    /* CPEX-0045: an IsoParametric solution takes the mesh basis, so its
+     * control points are in the file one documented indirection away; resolve
+     * the reference and return that node's points.  CG_NODE_NOT_FOUND when
+     * nothing is stored anywhere -- no mesh node shares the tag, or the one
+     * that does is itself IsoParametric -- and the standard layout applies.
+     * CG_ERROR when the reference is ambiguous (v4 item 24).
      *
-     * CG_NODE_NOT_FOUND is still returned when the referenced
-     * ElementInterpolation_t is itself IsoParametric: nothing is stored
-     * anywhere, and the standard equidistant lattice on the element's reference
-     * domain applies. */
+     * The stored SpatialDegree is a lookup key and does not select the basis
+     * (S Resolving IsoParametric (b)): where it disagrees with the mesh node,
+     * the mesh node's points are returned with a warning.  The one exception
+     * guards the caller's buffers.  cg_solution_interpolation_npoints_read
+     * returns the resolved count and is the sizing call; but callers written
+     * against the stored degree size them with
+     * cg_solution_lagrange_interpolation_size(type, so, to), and a mesh node
+     * with more points than that would overrun them.  That case is refused. */
     if (!lpts && es->interpolationName == CGNS_ENUMV(IsoParametric))
     {
-        CGNS_ENUMT(ElementType_t) basic;
-        int n, match = -1, nmatch = 0;
+        cgns_elementInterpolation *ei;
+        int ret, match, have, want;
 
-        if (cg_element_basic_element_type(es->type, &basic)) return CG_ERROR;
+        ret = cgi_isoparam_mesh_node(family, es, &match);
+        if (ret != CG_OK) return ret;
+        ei = &family->elementinterpolations[match];
+        if (ei->lagrangePts == NULL || ei->lagrangePts->data_dim != 2)
+            return CG_NODE_NOT_FOUND;
 
-        for (n = 0; n < family->nelementinterpolation; n++)
-        {
-            CGNS_ENUMT(ElementType_t) ebasic;
-            cgns_elementInterpolation *ei = &family->elementinterpolations[n];
-
-            /* The solution node stores the basic tag, whereas an
-             * ElementInterpolation_t stores its exact (possibly high-order)
-             * tag, so compare on the basic tag of each. */
-            if (cg_element_basic_element_type(ei->type, &ebasic)) continue;
-            if (ebasic != basic) continue;
-
-            nmatch++;
-            if (match < 0) match = n;
-        }
-
-        /* CPEX-0045 resolves IsoParametric per element, by *exact* tag, and this
-         * call has no element: it addresses the solution node by index and the
-         * stored tag is the basic one.  Where the family carries more than one
-         * geometric order of that family -- TETRA_10 and TETRA_35, say -- the
-         * question has no single answer, and returning the first found would make
-         * it depend on a child order the SIDS does not constrain.  Report the
-         * ambiguity; a caller wanting a particular order reads the mesh node
-         * directly, by its exact tag. */
-        if (nmatch > 1) {
-            cgi_error("SolutionInterpolation '%s' is IsoParametric and the family "
-                      "carries %d ElementInterpolation_t nodes of the %s family, so "
-                      "the control points it refers to are ambiguous; read the "
-                      "ElementInterpolation_t for the element's exact type instead",
-                      es->name, nmatch, cg_ElementTypeName(basic));
+        have = (int)ei->lagrangePts->dim_vals[1];
+        if (cg_solution_lagrange_interpolation_size(es->type, so, to, &want) != CG_OK)
+            return CG_ERROR;
+        if (have > want) {
+            cgi_error("SolutionInterpolation '%s' is IsoParametric with stored degree "
+                      "%d (%d control points) but resolves to ElementInterpolation_t "
+                      "'%s' of type %s, which carries %d; refusing to return more "
+                      "points than the stored degree implies -- size the buffers with "
+                      "cg_solution_interpolation_npoints_read and correct the degree",
+                      es->name, so, want, ei->name, cg_ElementTypeName(ei->type), have);
             return CG_ERROR;
         }
-        if (nmatch == 1) {
-            cgns_elementInterpolation *ei = &family->elementinterpolations[match];
-            int have, want;
+        if (have != want)
+            cgi_warning("SolutionInterpolation '%s' is IsoParametric with stored degree "
+                        "%d, which disagrees with ElementInterpolation_t '%s' (%s, %d "
+                        "points); the stored degree is ignored and the mesh node's "
+                        "points are returned", es->name, so, ei->name,
+                        cg_ElementTypeName(ei->type), have);
 
-            if (ei->lagrangePts == NULL) {
-                /* Mesh node is itself IsoParametric -- reduces to the mesh case */
-                return CG_NODE_NOT_FOUND;
-            }
-
-            /* cg_element_interpolation_points_read() below fills pu/pv/pw with
-             * cg_npe(ei->type) points -- the mesh node's exact (possibly
-             * high-order) point count -- while the caller sized those buffers
-             * from cg_solution_lagrange_interpolation_size(es->type, so, to),
-             * the documented sizing contract for this function.  Nothing ties
-             * "so" to the geometric order of the ElementInterpolation_t this
-             * IsoParametric node happens to resolve to, so without this check
-             * a caller whose degree does not match the mesh order gets a
-             * buffer overrun instead of a diagnosable error. */
-            if (cg_npe(ei->type, &have) != CG_OK) return CG_ERROR;
-            if (cg_solution_lagrange_interpolation_size(es->type, so, to, &want) != CG_OK)
-                return CG_ERROR;
-            if (have != want) {
-                cgi_error("SolutionInterpolation '%s' is IsoParametric at degree %d "
-                          "(%d control points expected) but resolves to "
-                          "ElementInterpolation_t '%s' of type %s, which carries %d; "
-                          "the degrees must agree", es->name, so, want, ei->name,
-                          cg_ElementTypeName(ei->type), have);
-                return CG_ERROR;
-            }
-
-            return cg_element_interpolation_points_read(fn, bn, fam, match + 1,
-                                                       pu, pv, pw);
-        }
-
-        cgi_error("SolutionInterpolation '%s' is IsoParametric but the family "
-                  "carries no ElementInterpolation_t for element type %s",
-                  es->name, cg_ElementTypeName(es->type));
-        return CG_ERROR;
+        return cg_element_interpolation_points_read(fn, bn, fam, match + 1,
+                                                   pu, pv, pw);
     }
 
     /* Has Node ? */
@@ -18632,8 +18718,14 @@ int cg_solution_interpolation_points_read(int fn, int bn, int fam, int sn ,
  * \param[in]  fam  Family index number (1-based)
  * \param[in]  sn   SolutionInterpolation index (1-based)
  * \param[out] npts Number of control points; 0 when there is no array
- * \return CG_OK; CG_NODE_NOT_FOUND when the node stores no LagrangeControlPoints
- *         (a modal or IsoParametric node), CG_ERROR on failure
+ * For an IsoParametric node the count is that of the ElementInterpolation_t
+ * it resolves to -- the number of points cg_solution_interpolation_points_read
+ * returns.
+ *
+ * \return CG_OK; CG_NODE_NOT_FOUND when no control points are stored (a modal
+ *         node, a Lagrange node without the array, or an IsoParametric node
+ *         whose mesh basis is the standard layout), CG_ERROR on failure,
+ *         including an ambiguous IsoParametric reference
  */
 int cg_solution_interpolation_npoints_read(int fn, int bn, int fam, int sn,
                                            int *npts)
@@ -18662,6 +18754,19 @@ int cg_solution_interpolation_npoints_read(int fn, int bn, int fam, int sn,
     *npts = 0;
 
     es = &family->solutioninterpolations[sn-1];
+    if (es->lagrangePts == 0 &&
+        es->interpolationName == CGNS_ENUMV(IsoParametric)) {
+        /* The count is that of the resolved mesh node (S N_DOFs), which is
+         * what cg_solution_interpolation_points_read returns. */
+        const cgns_elementInterpolation *ei;
+        int match, ret = cgi_isoparam_mesh_node(family, es, &match);
+        if (ret != CG_OK) return ret;
+        ei = &family->elementinterpolations[match];
+        if (ei->lagrangePts == 0 || ei->lagrangePts->data_dim != 2)
+            return CG_NODE_NOT_FOUND;
+        *npts = (int)ei->lagrangePts->dim_vals[1];
+        return CG_OK;
+    }
     if (es->lagrangePts == 0 || es->lagrangePts->data_dim != 2)
         return CG_NODE_NOT_FOUND;
 
@@ -18811,6 +18916,33 @@ int cg_solution_interpolation_write(int fn, int bn, int fam, const char * node_n
         cgi_error("CartesianMonomialsPascal requires CellDimension == PhysDim; "
                   "this base has %d and %d", cg->base[bn-1].cell_dim,
                   cg->base[bn-1].phys_dim);
+        return CG_ERROR;
+    }
+
+    /* CPEX-0045 S Degree limits: the CG_MAX_ORDER cap is necessary but not
+     * sufficient -- (HEXA_8, 1000, 1000) lies within it and its per-element
+     * degree-of-freedom count still overflows int.  Representability of that
+     * count is the operative, normative limit, so a triplet whose count cannot
+     * be returned by the sizing API is rejected here, where it enters the file.
+     * Each helper sets the error message on overflow. */
+    {
+        int dofs;
+        if (it == CGNS_ENUMV(ParametricLagrange)) {
+            if (cg_solution_lagrange_interpolation_size(et, os, ot, &dofs) != CG_OK)
+                return CG_ERROR;
+        }
+        else if (it == CGNS_ENUMV(ParametricMonomialsPascal) ||
+                 it == CGNS_ENUMV(CartesianMonomialsPascal)) {
+            if (cg_solution_monomial_size(et, os, ot, &dofs) != CG_OK)
+                return CG_ERROR;
+        }
+    }
+
+    /* CPEX-0045 S Resolving IsoParametric (b): the basis is the mesh basis,
+     * and mesh interpolation is spatial only, so TemporalDegree must be 0. */
+    if (it == CGNS_ENUMV(IsoParametric) && ot != 0) {
+        cgi_error("IsoParametric SolutionInterpolation_t requires TemporalDegree = 0 "
+                  "(mesh interpolation is spatial only); got %d", ot);
         return CG_ERROR;
     }
 
@@ -19549,9 +19681,9 @@ static int cgi_read_distribution_value(const cgns_array *arr,
  *
  * Records the parametric-space distribution of the Lagrange control points as a
  * child node named "ControlPointDistribution" of label
- * "ControlPointDistribution_t", holding the enumeration value as a scalar I4.
- * It is NOT a Character DataArray_t: a hand-written file using that earlier
- * shape is rejected by the reader.
+ * "ControlPointDistribution_t", holding the enumerator's name as C1 data, as
+ * every CGNS enumeration node does.  It is NOT a DataArray_t: a hand-written
+ * file using that earlier shape is rejected by the reader.
  * The node must already have LagrangeControlPoints written; otherwise the
  * attribute is meaningless and the call is rejected.
  */
@@ -21703,6 +21835,25 @@ int cg_rind_write(const int * RindData)
     } else {
         cgi_error("Can't find IndexDimension in cg_rind_write.");
         return CG_NO_INDEX_DIM;
+    }
+
+    /* CPEX-0045: Rind_t has no meaning on a high-order FlowSolution_t -- rind
+     * planes are an index-space concept and the field array is a flat
+     * degree-of-freedom list -- and a conforming writer must not emit one.
+     * An all-zero rind is the default and is not stored, so it is allowed. */
+    if (strcmp(posit->label, "FlowSolution_t") == 0) {
+        cgns_sol *sol = (cgns_sol *)posit->posit;
+        if (sol->location == CGNS_ENUMV(InterpolationPoints) ||
+            cgi_sol_has_ho_basis(sol, &cg->base[posit_base-1].zone[posit_zone-1])) {
+            for (n=0; n<2*index_dim; n++) {
+                if (RindData[n] != 0) {
+                    cgi_error("Rind_t is not valid under high-order FlowSolution_t "
+                              "'%s' (GridLocation=InterpolationPoints or "
+                              "InterpolationDegrees present)", sol->name);
+                    return CG_ERROR;
+                }
+            }
+        }
     }
 
     for (n=0; n<2*index_dim; n++) rind[n]=RindData[n];

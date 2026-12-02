@@ -3,6 +3,7 @@
 #include <string.h>
 #include <math.h>
 #include "utils.h"
+#include "cgns_io.h"
 
 void fillQuadLagrangePoints(int order, double *u, double *v)
 {
@@ -20,7 +21,6 @@ void fillQuadLagrangePoints(int order, double *u, double *v)
 
 int main (int argc, char **argv)
 {
-    double start, finish;
     int error, i, j, iset, ii, jj, ni, nj, ifirstnode, ielem_no, nbdyelem, n;
     int nsize;
     int ncount;
@@ -33,10 +33,10 @@ int main (int argc, char **argv)
     cgsize_t rmin[1],rmax[1];
     CGNS_ENUMT(GridLocation_t) location;
     CGNS_ENUMT(ElementType_t) type, etyperead;
-    CGNS_ENUMT(InterpolationType_t) itype, ityperead;
-    int cgfile, cgbase, cgzone, cgsection, cgfamily, cgsol, cgcoord, cgeinterp, cgsinterp;
-    char einterpName[33],sinterpname[33],fieldname[33],zonename[33],familyname[33],sectionname[33],solname[33];
-    int os,ot,cntneinterp,neinterp,nsinterp;
+    CGNS_ENUMT(InterpolationType_t) ityperead;
+    int cgfile, cgbase = 0, cgzone = 0, cgsection, cgfamily, cgsol, cgcoord, cgeinterp, cgsinterp;
+    char einterpName[33],sinterpname[33],zonename[33],familyname[33],solname[33];
+    int os,ot,neinterp,nsinterp;
     int nbsolpts;
     
     
@@ -751,7 +751,7 @@ do HO QUAD elements (NOT following standard SIDS ordering)
      * ------------------------------------------------------------------- */
     printf ("writing test_ho_rind.cgns (Rind under InterpolationPoints) ...\n");
     {
-        int fr, br, zr, sr, fld, secr, ci, famr, sir, k;
+        int fr, br = 0, zr = 0, sr = 0, fld, secr, ci, famr, sir, k;
         cgsize_t sz[3], conn[8];
         int rind[2];
         double xyz[8], dens[10];
@@ -783,18 +783,38 @@ do HO QUAD elements (NOT following standard SIDS ordering)
 
         /* The offending node.  It must carry a non-zero extent: the library does
          * not emit a Rind_t whose planes are all zero, so a zero rind would leave
-         * nothing in the file to detect.  cg_field_write adds rind_planes to the
-         * high-order length, so the buffer is sized 9 + 1 to match what the
-         * library writes -- 9 degrees of freedom for one QUAD_4 at degree 2, plus
-         * the one rind plane. */
+         * nothing in the file to detect.  The library refuses to write one under
+         * a high-order solution, so check that, then inject the node below the
+         * library with cgio to produce the non-conforming file cgnscheck must
+         * flag. */
         rind[0] = 1; rind[1] = 0;
-        if (cg_goto (fr, br, "Zone_t", zr, "FlowSolution_t", sr, NULL) ||
-            cg_rind_write (rind))
+        if (cg_goto (fr, br, "Zone_t", zr, "FlowSolution_t", sr, NULL))
             cg_error_exit ();
+        if (cg_rind_write (rind) == CG_OK) {
+            fprintf (stderr, "cg_rind_write accepted Rind_t under an "
+                     "InterpolationPoints FlowSolution_t\n");
+            return 1;
+        }
 
+        /* 9 degrees of freedom: one QUAD_4 at degree 2. */
         if (cg_field_write (fr, br, zr, sr, CGNS_ENUMV(RealDouble),
                             "Density", dens, &fld))
             cg_error_exit ();
+        {
+            int cgio;
+            double root_id, sol_id, rind_id;
+            cgsize_t rdim = 2;
+            /* cg_sol_id is read-mode only; look the node up by path. */
+            if (cg_get_cgio (fr, &cgio) || cg_root_id (fr, &root_id) ||
+                cgio_get_node_id (cgio, root_id, "/Base/Zone/FS", &sol_id) ||
+                cgio_create_node (cgio, sol_id, "Rind", &rind_id) ||
+                cgio_set_label (cgio, rind_id, "Rind_t") ||
+                cgio_set_dimensions (cgio, rind_id, "I4", 1, &rdim) ||
+                cgio_write_all_data (cgio, rind_id, rind)) {
+                fprintf (stderr, "failed to inject Rind_t\n");
+                return 1;
+            }
+        }
         cg_close (fr);
     }
 

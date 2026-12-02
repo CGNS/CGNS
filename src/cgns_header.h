@@ -1484,6 +1484,16 @@ int cgi_ho_datasize_list(const int id_dim, const int cell_dim, const cgns_zone *
  * the field arrays and CharacteristicLength must both be measured against it. */
 int cgi_ho_zone_ncells(const cgns_zone *zone, int cell_dim, cgsize_t *ncells);
 
+/* Non-zero when a FlowSolution_t is sized by its interpolation degrees of
+ * freedom: it carries InterpolationDegrees and the zone is not Structured.
+ * DataSize() keys on this, not on GridLocation. */
+int cgi_sol_has_ho_basis(const cgns_sol *sol, const cgns_zone *zone);
+/* Name the cause when a high-order block's length cannot be derived (no
+ * family binding, no family, an InterpolationType outside the standard, or
+ * no matching triplet).  as_error != 0 reports through cgi_error. */
+void cgi_ho_report_unsizable(const cgns_sol *sol, const cgns_zone *zone,
+                             const cgns_family *hofam, int as_error);
+
 int cgi_read_node(double node_id, char_33 name, char_33 data_type,
                   int *ndim, cgsize_t *dim_vals, void **data, int data_flag);
 int cgi_read_node_data(double node_id, char_33 data_type,

@@ -2018,6 +2018,38 @@ int cgp_sol_characteristic_length_write_data(int fn, int B, int Z, int S,
      * lookup can hand back a different handle. */
     if (cgi_charlen_node_id(sol, &node_id)) return CG_ERROR;
 
+    /* Same checks as the serial ranged writer: the range must lie inside the
+     * array cg_sol_characteristic_length_create declared, with the same
+     * encoding, and every supplied factor must be strictly positive. */
+    if (h_e != NULL) {
+        int adim;
+        cgsize_t have[CGIO_MAX_DIMENSIONS], i, cnt;
+        if (cgio_get_dimensions(cg->cgio, node_id, &adim, have)) {
+            cg_io_error("cgio_get_dimensions");
+            return CG_ERROR;
+        }
+        if ((nscale == 1 && adim != 1) ||
+            (nscale != 1 && (adim != 2 || have[0] != nscale))) {
+            cgi_error("CharacteristicLength: nscale %d does not match the "
+                      "array created for FlowSolution_t '%s'", nscale, sol->name);
+            return CG_ERROR;
+        }
+        if (rmax > have[adim-1]) {
+            cgi_error("CharacteristicLength: range end %" PRIdCGSIZE " exceeds "
+                      "the %" PRIdCGSIZE " elements the array covers",
+                      rmax, have[adim-1]);
+            return CG_ERROR;
+        }
+        cnt = (cgsize_t)nscale * (rmax - rmin + 1);
+        for (i = 0; i < cnt; i++) {
+            if (!(h_e[i] > 0.0)) {
+                cgi_error("CharacteristicLength: all scale factors must be > 0 "
+                          "(entry %" PRIdCGSIZE " is %g)", i, h_e[i]);
+                return CG_ERROR;
+            }
+        }
+    }
+
     /* nscale is the fast-varying axis, so an element range is contiguous. */
     if (nscale == 1) {
         ndims = 1;

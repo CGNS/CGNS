@@ -1906,6 +1906,69 @@ static int cgi_check_interp_metadata(const cgns_sol *sol, const cgns_zone *zone,
     return CG_OK;
 }
 
+/* CPEX-0045 DataSize(): the interpolation clause keys on the presence of
+ * InterpolationDegrees, not on GridLocation, so that it also governs the
+ * CellCenter files of earlier drafts.  A Structured zone has no element list
+ * to sum over; InterpolationPoints is rejected there by cgi_check_location,
+ * and a stray InterpolationDegrees on one falls back to the v2 rules. */
+int cgi_sol_has_ho_basis(const cgns_sol *sol, const cgns_zone *zone)
+{
+    if (sol == NULL || sol->spatialDegree < 0) return 0;
+    if (zone != NULL && zone->type == CGNS_ENUMV(Structured)) return 0;
+    return 1;
+}
+
+/* Report why the field length of a high-order block cannot be derived.  The
+ * standard requires a reader to name the cause -- no family binding, no such
+ * family, or no SolutionInterpolation_t for the triplet -- and a node whose
+ * InterpolationType lies outside the standard (UserDefined, Null) leaves
+ * N_DOFs undefined in the same way.  as_error selects cgi_error (writers,
+ * which must reject) over cgi_warning (readers, which must not). */
+void cgi_ho_report_unsizable(const cgns_sol *sol, const cgns_zone *zone,
+                             const cgns_family *hofam, int as_error)
+{
+    char msg[1024];
+    int n;
+
+    if (zone == NULL || zone->family_name[0] == '\0') {
+        snprintf(msg, sizeof(msg), "FlowSolution '%s': zone has no FamilyName_t, "
+                 "so no SolutionInterpolation_t can be located and "
+                 "high-order field lengths cannot be derived", sol->name);
+    }
+    else if (hofam == NULL) {
+        snprintf(msg, sizeof(msg), "FlowSolution '%s': zone family '%s' does not "
+                 "resolve to a Family_t, so high-order field lengths cannot be "
+                 "derived", sol->name, zone->family_name);
+    }
+    else {
+        const cgns_solutionInterpolation *odd = NULL;
+        for (n = 0; n < hofam->nsolutioninterpolation; n++) {
+            const cgns_solutionInterpolation *c = &hofam->solutioninterpolations[n];
+            if (c->spatialDegree == sol->spatialDegree &&
+                c->temporalDegree == sol->temporalDegree &&
+                (c->interpolationName < CGNS_ENUMV(ParametricLagrange) ||
+                 c->interpolationName >= NofValidInterpolationTypes)) {
+                odd = c;
+                break;
+            }
+        }
+        if (odd != NULL)
+            snprintf(msg, sizeof(msg), "FlowSolution '%s': SolutionInterpolation_t "
+                     "'%s' has InterpolationType %s, whose degree-of-freedom count "
+                     "this standard does not define, so high-order field lengths "
+                     "cannot be derived", sol->name, odd->name,
+                     cg_InterpolationTypeName(odd->interpolationName));
+        else
+            snprintf(msg, sizeof(msg), "FlowSolution '%s': no SolutionInterpolation_t "
+                     "under family '%s' matches this block's elements at degree "
+                     "(%d,%d), so high-order field lengths cannot be derived",
+                     sol->name, zone->family_name, sol->spatialDegree,
+                     sol->temporalDegree);
+    }
+    if (as_error) cgi_error("%s", msg);
+    else cgi_warning("%s; field lengths are not validated", msg);
+}
+
 int cgi_read_sol(int in_link, double parent_id, int *nsols, cgns_sol **sol,
                  const cgns_base *base, const cgns_zone *zone)
 {
@@ -1949,84 +2012,11 @@ int cgi_read_sol(int in_link, double parent_id, int *nsols, cgns_sol **sol,
         if (cgi_read_rind(sol[0][s].id, &sol[0][s].rind_planes)) goto error_free_id;
         
      /* CPEX 045 */
-     /* Determine data size (HO solution case) */
-        if ( sol[0][s].location == CGNS_ENUMV(InterpolationPoints) ) {
-
-            if (sol[0][s].spatialDegree < 0)
-            {
-                cgi_error("FlowSolution: InterpolationPoints solution requires an InterpolationDegrees child node");
-                goto error_free_id;
-            }
-            
-            int ret = cgi_ho_datasize(Idim,Cdim,zone,hofam,sol[0][s].spatialDegree,
-                                sol[0][s].temporalDegree, DataSize);
-            
-            if ( ret == CG_ERROR) goto error_free_id;
-            if ( ret == CG_NODE_NOT_FOUND ) {
-                /* CPEX-0045 requires a reader meeting such a file to "report
-                 * which of the several causes applies -- no family binding, no
-                 * family, no matching triplet -- and continue with field-length
-                 * validation disabled; it must not reject the file, and must not
-                 * assume a default count."  The three branches below are those
-                 * three causes, in that order.  The generic "Data Size checking
-                 * disabled" warning emitted further down fires long after the
-                 * information is gone, leaving the user nothing to act on.
-                 * Warning rather than error is likewise required: refusing to
-                 * open would strand data that earlier versions accepted, and the
-                 * arrays are readable regardless -- their extents are on disk.
-                 * Such a file is still non-conformant; cgnscheck -s reports it. */
-                if (zone == NULL || zone->family_name[0] == '\0')
-                    cgi_warning("FlowSolution '%s': zone has no FamilyName_t, so "
-                                "no SolutionInterpolation_t can be located and "
-                                "InterpolationPoints field lengths cannot be "
-                                "validated", sol[0][s].name);
-                else if (hofam == NULL)
-                    cgi_warning("FlowSolution '%s': zone family '%s' does not "
-                                "resolve to a Family_t, so InterpolationPoints "
-                                "field lengths cannot be validated",
-                                sol[0][s].name, zone->family_name);
-                else
-                    cgi_warning("FlowSolution '%s': no SolutionInterpolation_t "
-                                "under family '%s' matches this zone's elements "
-                                "at degree (%d,%d), so InterpolationPoints field "
-                                "lengths cannot be validated",
-                                sol[0][s].name, zone->family_name,
-                                sol[0][s].spatialDegree,
-                                sol[0][s].temporalDegree);
-                checksize = 0;
-            }
-
-            /* No rind contribution.  CPEX-0045 gives Rind_t no meaning under
-             * InterpolationPoints -- rind planes are an index-space concept and
-             * the field array is a flat degree-of-freedom list -- and a
-             * conforming writer must not emit one.  Adding the planes here would
-             * give the node the meaning the standard denies it, and would make
-             * the library disagree with cgnscheck, which reports its presence.
-             *
-             * A file that carries one was written to a rule this standard does
-             * not define, so its field length cannot be checked against L.  That
-             * disables the check rather than failing the open, for the reason
-             * the unresolvable-basis branch above gives: the extents are on
-             * disk, so what is lost is the ability to verify the length, not the
-             * ability to read the arrays. */
-            for (j=0; j<2*Idim; j++) {
-                if (sol[0][s].rind_planes[j] != 0) {
-                    cgi_warning("FlowSolution '%s': Rind_t has no meaning under "
-                                "GridLocation=InterpolationPoints and must not be "
-                                "written; field lengths are not validated",
-                                sol[0][s].name);
-                    checksize = 0;
-                    break;
-                }
-            }
-        }
-        else {
-     /* Determine data size (1st Order solution) */
-            if (cgi_datasize(Idim, CurrentDim, sol[0][s].location,
-                    sol[0][s].rind_planes, DataSize)) goto error_free_id;     
-        }
-        
-     /* check for PointList/PointRange */
+     /* PointList/PointRange is read before the data size is determined: a
+      * high-order block with a point set is sized over the listed elements
+      * only.  Sizing it over the whole zone first fails for every element type
+      * the block does not cover -- the normal case under variable-degree
+      * p-adaptation -- and disabled validation for a conforming file. */
         if (cgi_read_one_ptset(linked, sol[0][s].id,
                 &sol[0][s].ptset)) goto error_free_id;
         if (sol[0][s].ptset != NULL) {
@@ -2037,14 +2027,24 @@ int cgi_read_sol(int in_link, double parent_id, int *nsols, cgns_sol **sol,
             }
             DataCount = sol[0][s].ptset->size_of_patch;
             sol[0][s].ho_ptset_datasize = -1;
+        }
 
-            /* CPEX 045 */
-            if ( sol[0][s].location == CGNS_ENUMV(InterpolationPoints) ) {
+        if (sol[0][s].location == CGNS_ENUMV(InterpolationPoints) &&
+            sol[0][s].spatialDegree < 0) {
+            cgi_error("FlowSolution: InterpolationPoints solution requires an InterpolationDegrees child node");
+            goto error_free_id;
+        }
 
-              int ret=CG_OK;
-              
-              // Override based on range
-              if (sol[0][s].ptset->type == CGNS_ENUMV(PointRange)) {
+     /* Determine data size.  The interpolation clause of DataSize() keys on
+      * InterpolationDegrees, not on GridLocation (cgi_sol_has_ho_basis). */
+        if (cgi_sol_has_ho_basis(&sol[0][s], zone)) {
+            int ret = CG_OK;
+
+            if (sol[0][s].ptset == NULL) {
+                ret = cgi_ho_datasize(Idim,Cdim,zone,hofam,sol[0][s].spatialDegree,
+                                      sol[0][s].temporalDegree, DataSize);
+            }
+            else if (sol[0][s].ptset->type == CGNS_ENUMV(PointRange)) {
                 cgsize_t range_min[12] = {0}, range_max[12] = {0};
                 
                 if (cgi_ptset_range(sol[0][s].ptset,range_min,range_max)) {
@@ -2054,9 +2054,8 @@ int cgi_read_sol(int in_link, double parent_id, int *nsols, cgns_sol **sol,
                 ret = cgi_ho_datasize_range(Idim,Cdim,zone,hofam,sol[0][s].spatialDegree,
                                   sol[0][s].temporalDegree, range_min[0],
                                   range_max[0], &DataCount);
-              }
-              // Override based on list
-              else if (sol[0][s].ptset->type == CGNS_ENUMV(PointList)) {
+            }
+            else if (sol[0][s].ptset->type == CGNS_ENUMV(PointList)) {
                 /* The node holds Idim indices per point, and
                  * cgi_read_int_data() reads the node's entire declared
                  * payload regardless of the count passed to it, so the
@@ -2094,12 +2093,50 @@ int cgi_read_sol(int in_link, double parent_id, int *nsols, cgns_sol **sol,
                                   sol[0][s].ptset->npts, &DataCount);
 
                 CGNS_FREE(pnts);
-              }
-              
-              if (ret == CG_ERROR) goto error_free_id;
-              if (ret == CG_NODE_NOT_FOUND) checksize = 0;
-              else sol[0][s].ho_ptset_datasize = DataCount; /* cache for write path */
             }
+
+            if (ret == CG_ERROR) goto error_free_id;
+            if (ret == CG_NODE_NOT_FOUND) {
+                /* A reader meeting such a file must name the cause and continue
+                 * with field-length validation disabled: it must not reject the
+                 * file (the extents are on disk) and must not assume a default
+                 * count.  The file is still non-conformant; cgnscheck -s
+                 * reports it. */
+                cgi_ho_report_unsizable(&sol[0][s], zone, hofam, 0);
+                checksize = 0;
+            }
+            else if (sol[0][s].ptset != NULL) {
+                sol[0][s].ho_ptset_datasize = DataCount; /* cache for write path */
+            }
+
+            /* No rind contribution.  CPEX-0045 gives Rind_t no meaning under
+             * InterpolationPoints -- rind planes are an index-space concept and
+             * the field array is a flat degree-of-freedom list -- and a
+             * conforming writer must not emit one.  Adding the planes here would
+             * give the node the meaning the standard denies it, and would make
+             * the library disagree with cgnscheck, which reports its presence.
+             *
+             * A file that carries one was written to a rule this standard does
+             * not define, so its field length cannot be checked against L.  That
+             * disables the check rather than failing the open, for the reason
+             * the unresolvable-basis branch above gives: the extents are on
+             * disk, so what is lost is the ability to verify the length, not the
+             * ability to read the arrays. */
+            for (j=0; j<2*Idim; j++) {
+                if (sol[0][s].rind_planes[j] != 0) {
+                    cgi_warning("FlowSolution '%s': Rind_t has no meaning under "
+                                "GridLocation=InterpolationPoints and must not be "
+                                "written; field lengths are not validated",
+                                sol[0][s].name);
+                    checksize = 0;
+                    break;
+                }
+            }
+        }
+        else {
+     /* Determine data size (1st Order solution) */
+            if (cgi_datasize(Idim, CurrentDim, sol[0][s].location,
+                    sol[0][s].rind_planes, DataSize)) goto error_free_id;
         }
 
      /* DataArray_t */
@@ -5147,8 +5184,9 @@ int cgi_read_element_interpolation(cgns_elementInterpolation *eltinterpolation)
 
      /* DataArray_t:
      Required: none
-     Optional: LagrangeControlPoints,
-               ControlPointDistribution (CPEX-0045 §3.1.2)
+     Optional: LagrangeControlPoints
+     (ControlPointDistribution is a ControlPointDistribution_t node, not a
+     DataArray_t; it is read separately.)
      Not permitted: MonomialCoefficients -- mesh interpolation is nodal only.
       */
     nnod = 0;
@@ -5379,23 +5417,20 @@ int cgi_read_solution_interpolation(cgns_solutionInterpolation *sltinterpolation
     
      /* DataArray_t:
      Required: none
-     Optional: LagrangeControlPoints, ControlPointDistribution (CPEX-0045 §3.1.2)
+     Optional: LagrangeControlPoints
+     (ControlPointDistribution is a ControlPointDistribution_t node, read above.)
 
      MonomialCoefficients is withdrawn: a modal basis is fixed entirely by the
      element dimension, the two degrees and the Pascal traversal order, so it
-     stores no array.  A file carrying one is rejected below.
+     stores no array.  A pre-release file carrying one is read by ignoring it
+     (CPEX-0045 v4 item 11); any other name is rejected.  Node names are unique
+     under a parent, so the loop below also bounds the count.
       */
     nnod = 0;
     sltinterpolation->lagrangePts = 0;
     sltinterpolation->lagrangeDist = 0;
     if (cgi_get_nodes(sltinterpolation->id, "DataArray_t", &nnod, &id))
         goto err_free;
-    if (nnod > 1) {
-        cgi_error("Too many DataArray_t nodes (%d, max 1) under SolutionInterpolation_t '%s'; "
-                  "LagrangeControlPoints is the only one permitted",
-                  nnod, sltinterpolation->name);
-        goto err_free;
-    }
 
     for (i = 0; i < nnod; i++) {
         if (cgio_get_name(cg->cgio, id[i], temp_name)) {
@@ -5464,13 +5499,13 @@ int cgi_read_solution_interpolation(cgns_solutionInterpolation *sltinterpolation
                 }
             }
         }
-     /* MonomialCoefficients is withdrawn (see above) */
+     /* MonomialCoefficients is withdrawn (see above): ignored, not rejected. */
         else if (strcmp(temp_name,"MonomialCoefficients")==0) {
-            cgi_error("Error: 'MonomialCoefficients' is no longer a valid child of a "
-                      "SolutionInterpolation_t node; a modal basis is determined by the "
-                      "element dimension, the degrees and the Pascal traversal order and "
-                      "stores no array.");
-            goto err_free;
+            cgi_warning("SolutionInterpolation_t '%s': ignoring withdrawn "
+                        "'MonomialCoefficients' child; a modal basis is determined "
+                        "by the element dimension, the degrees and the Pascal "
+                        "traversal order and stores no array",
+                        sltinterpolation->name);
         }
         else
         {
@@ -5496,6 +5531,29 @@ int cgi_read_solution_interpolation(cgns_solutionInterpolation *sltinterpolation
          * free it here itself. */
         cgi_free_solution_interpolation(sltinterpolation);
         return CG_ERROR;
+    }
+
+ /* IsoParametric takes the mesh basis, which is spatial only, so its
+  * TemporalDegree must be 0.  The writer enforces it; a reader is not required
+  * to reject, and the per-element count still follows the stored degree. */
+    if (sltinterpolation->interpolationName == CGNS_ENUMV(IsoParametric) &&
+        sltinterpolation->temporalDegree != 0) {
+        cgi_warning("SolutionInterpolation_t '%s' is IsoParametric with "
+                    "TemporalDegree %d; it must be 0, mesh interpolation being "
+                    "spatial only", sltinterpolation->name,
+                    sltinterpolation->temporalDegree);
+    }
+
+ /* CartesianMonomialsPascal is defined only where CellDimension == PhysDim
+  * (v4 item 21).  A writer must not use it otherwise; a reader is not required
+  * to reject, so report it.  Cdim/Pdim are the enclosing base's, set by
+  * cgi_read_base before its families are read. */
+    if (sltinterpolation->interpolationName == CGNS_ENUMV(CartesianMonomialsPascal) &&
+        Cdim != Pdim) {
+        cgi_warning("SolutionInterpolation_t '%s' is CartesianMonomialsPascal on "
+                    "a base with CellDimension %d and PhysDim %d; the type is "
+                    "defined only where they are equal", sltinterpolation->name,
+                    Cdim, Pdim);
     }
 
  /* ControlPointDistribution: labelled enumeration node (see the
@@ -8460,8 +8518,9 @@ const cgns_family *cgi_ho_find_family(const cgns_base *base,
  * \param[in]  temporalDegree Temporal interpolation degree
  * \param[out] ndofs         Degrees of freedom for one element of el_type
  * \return CG_OK; CG_NODE_NOT_FOUND when no matching SolutionInterpolation_t
- *         exists (the caller must not guess a cardinality); CG_ERROR on a
- *         malformed element type.
+ *         exists or the match has an InterpolationType outside the standard
+ *         (the caller must not guess a cardinality); CG_ERROR on a malformed
+ *         element type.
  */
 static int cgi_ho_ndofs(const cgns_family *family,
                         CGNS_ENUMT(ElementType_t) el_type,
@@ -8549,9 +8608,11 @@ static int cgi_ho_ndofs(const cgns_family *family,
         break;
 
     default:
-        cgi_error("SolutionInterpolation '%s' has an unusable InterpolationType",
-                  si->name);
-        return CG_ERROR;
+        /* UserDefined/Null: N_DOFs is defined only for the four named types.
+         * Like an unresolved triplet, this leaves the length underivable --
+         * readers disable validation, writers reject -- rather than making
+         * the file unreadable.  cgi_ho_report_unsizable names the node. */
+        return CG_NODE_NOT_FOUND;
     }
 
     /* npe and temporalDegree are each bounded, their product is not, and the
@@ -8811,10 +8872,9 @@ int cgi_ho_datasize(const int id_dim, const int cell_dim, const cgns_zone *zone,
         } else {
             /* A FlowSolution_t covers the zone's *cells*.  Sections holding
              * lower-dimensional elements (boundary faces or edges) are not
-             * part of the location domain, so they contribute no DOFs.  Note
-             * that CPEX-0045 words this as "all zone elements", which read
-             * literally would include boundary sections; see the amendment
-             * note in the CPEX-0045 tracking notes. */
+             * part of the location domain, so they contribute no DOFs
+             * (CPEX-0045 v4 item 1: the element set is the elements whose
+             * dimension equals CellDimension). */
             if (cg_element_dimension(type, &edim) == CG_OK && edim < cell_dim)
                 continue;
 
@@ -8846,6 +8906,7 @@ int cgi_ho_datasize_range(const int id_dim, const int cell_dim, const cgns_zone 
                           const int temporalDegree, const cgsize_t imin, const cgsize_t imax,
                           cgsize_t *DataSize)
 {
+    (void)id_dim;   /* the result is one value: the caller set data_dim = 1 */
     int i;
     /* see cgi_ho_datasize: ne*npe is a DOF total, not an element count */
     cgsize_t ne;
@@ -8951,6 +9012,7 @@ int cgi_ho_datasize_list(const int id_dim, const int cell_dim, const cgns_zone *
                          const int temporalDegree, const cgsize_t *list, const cgsize_t npts,
                          cgsize_t *DataSize)
 {
+    (void)id_dim;   /* the result is one value: the caller set data_dim = 1 */
     int i, ret;
     cgsize_t *sorted_list = NULL;
 
@@ -9096,6 +9158,18 @@ int cgi_ho_datasize_list(const int id_dim, const int cell_dim, const cgns_zone *
             if (cg_element_dimension(type, &edim) == CG_OK && edim < cell_dim)
                 continue;
 
+            /* The list is sorted, so the entries falling in this section are
+             * one contiguous run; bracket it instead of rescanning. */
+            first = cgi_ho_lower_bound(sorted_list, npts, sect_start);
+            last  = cgi_ho_lower_bound(sorted_list, npts, sect_end + 1);
+
+            /* A section the block does not cover needs no basis: under
+             * variable-degree p-adaptation the zone's other element types
+             * typically have no SolutionInterpolation_t at this degree, and
+             * resolving one would fail a conforming block.  The PointRange
+             * sizer already skips sections outside its range. */
+            if (last == first) continue;
+
             ret = cgi_ho_ndofs(family, type, spatialDegree, temporalDegree, &ho_npe);
             if (ret != CG_OK) {
                 CGNS_FREE(sorted_list);
@@ -9104,11 +9178,6 @@ int cgi_ho_datasize_list(const int id_dim, const int cell_dim, const cgns_zone *
                           cg_ElementTypeName(type), spatialDegree);
                 return CG_ERROR;
             }
-
-            /* The list is sorted, so the entries falling in this section are
-             * one contiguous run; bracket it instead of rescanning. */
-            first = cgi_ho_lower_bound(sorted_list, npts, sect_start);
-            last  = cgi_ho_lower_bound(sorted_list, npts, sect_end + 1);
             *DataSize += (last - first) * (cgsize_t)ho_npe;
         }
     }
