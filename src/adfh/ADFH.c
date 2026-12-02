@@ -1365,6 +1365,32 @@ static int swap_dimensions (hid_t gid)
   return 1;
 }
 
+/*------------------------------------------------------------------
+ * Get the rank and extents of a dataspace into a fixed-size array.
+ * The rank comes from the file, so it is checked before any extent
+ * is copied. Returns the rank, or -1 on error with *err set.
+ *------------------------------------------------------------------*/
+
+static int get_bounded_extent(hid_t sid, hsize_t dims[ADF_MAX_DIMENSIONS],
+                              int *err)
+{
+  int ndims = H5Sget_simple_extent_ndims(sid);
+
+  if (ndims < 0) {
+    set_error(ADFH_ERR_DGET_SPACE, err);
+    return -1;
+  }
+  if (ndims > ADF_MAX_DIMENSIONS) {
+    set_error(BAD_NUMBER_OF_DIMENSIONS, err);
+    return -1;
+  }
+  if (ndims > 0 && H5Sget_simple_extent_dims(sid, dims, NULL) < 0) {
+    set_error(ADFH_ERR_DGET_SPACE, err);
+    return -1;
+  }
+  return ndims;
+}
+
 static void transpose_dimensions (hid_t hid, const char *name)
 {
 #if 0
@@ -1374,15 +1400,18 @@ static void transpose_dimensions (hid_t hid, const char *name)
   void *data = NULL;
 #else
   hid_t did, sid;
-  int i, j, ndims, diffs;
+  int i, j, ndims, diffs, err;
   hsize_t temp, dims[ADF_MAX_DIMENSIONS];
 #endif
 
   if ((did = H5Dopen2(hid, D_DATA, H5P_DEFAULT)) < 0) return;
 
   /* get dimensions and size */
-  sid = H5Dget_space(did);
-  ndims = H5Sget_simple_extent_dims(sid, dims, NULL);
+  if ((sid = H5Dget_space(did)) < 0) {
+    H5Dclose(did);
+    return;
+  }
+  ndims = get_bounded_extent(sid, dims, &err);
   H5Sclose(sid);
   if (ndims < 2) {
     H5Dclose(did);
@@ -2922,6 +2951,10 @@ void ADFH_Get_Number_of_Dimensions(const double  id,
       set_error(ADFH_ERR_DGET_SPACE, err);
     else {
       *num_dims = H5Sget_simple_extent_ndims(sid);
+      if (*num_dims < 0 || *num_dims > ADF_MAX_DIMENSIONS) {
+        *num_dims = 0;
+        set_error(BAD_NUMBER_OF_DIMENSIONS, err);
+      }
       H5Sclose(sid);
     }
     H5Dclose(did);
@@ -2950,9 +2983,8 @@ void ADFH_Get_Dimension_Values(const double  id,
     if ((sid = H5Dget_space(did)) < 0)
       set_error(ADFH_ERR_DGET_SPACE, err);
     else {
-      ndims = H5Sget_simple_extent_ndims(sid);
+      ndims = get_bounded_extent(sid, temp_vals, err);
       if (ndims > 0) {
-        H5Sget_simple_extent_dims(sid, temp_vals, NULL);
 #if CG_SIZEOF_SIZE == 32
         for (i = 0; i < ndims; i++) {
           if (temp_vals[i] > CG_MAX_INT32) {
@@ -3558,8 +3590,12 @@ void ADFH_Read_Data(const double ID,
 
   dspace = H5Dget_space(did);
   ADFH_CHECK_HID(dspace);
-  ndim = H5Sget_simple_extent_ndims(dspace);
-  H5Sget_simple_extent_dims(dspace, dims, NULL);
+  if ((ndim = get_bounded_extent(dspace, dims, err)) < 0) {
+    H5Sclose(dspace);
+    H5Dclose(did);
+    H5Gclose(hid);
+    return;
+  }
 
   /* create data hyperslab */
 
@@ -3911,8 +3947,11 @@ void ADFH_Write_Data(const double ID,
 
   dspace = H5Dget_space(did);
   ADFH_CHECK_HID(dspace);
-  ndim = H5Sget_simple_extent_ndims(dspace);
-  H5Sget_simple_extent_dims(dspace, dims, NULL);
+  if ((ndim = get_bounded_extent(dspace, dims, err)) < 0) {
+    H5Sclose(dspace);
+    H5Dclose(did);
+    return;
+  }
 
   /* create data hyperslab */
 

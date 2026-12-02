@@ -34,6 +34,7 @@ set(open_cgns_FILES open_cgns.c utils.c)
 set(ser_benchmark_hdf5_FILES ser_benchmark_hdf5.c)
 set(test_core_vfd_FILES test_core_vfd.c)
 set(test_exts_FILES test_exts.c)
+set(test_malformed_FILES test_malformed.c)
 set(test_goto_FILES test_goto.c)
 set(test_partial_FILES test_partial.c)
 set(test_ver31_FILES test_ver31.c)
@@ -110,7 +111,7 @@ set(C_TESTS_LIST
     test_characteristic_length test_degree_zero test_distribution
     test_element_traits test_structured_ptset_solution
     test_cgnscheck_ho_resolve test_cpex45_review
-    test_distribution_nodes test_worked_example
+    test_distribution_nodes test_worked_example test_malformed
 )
 foreach(t IN LISTS C_TESTS_LIST)
     add_executable(${t} ${${t}_FILES})
@@ -145,6 +146,10 @@ set(SKIP_TESTS
 foreach(TGTNAME ${C_TESTS_LIST})
   target_link_libraries(${TGTNAME} PRIVATE ${TESTS_LK_LIBS})
 endforeach()
+# test_malformed uses the HDF5 API directly to build invalid files
+if (CGNS_ENABLE_HDF5)
+  target_link_libraries(test_malformed PRIVATE hdf5-${CG_HDF5_LINK_TYPE})
+endif()
 
 # Conditionally build the fortran tests
 if (CGNS_ENABLE_FORTRAN)
