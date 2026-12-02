@@ -178,6 +178,35 @@ static int case_list_wider_than_index_dim(const char *fname, int file_type)
 }
 
 /* ---------------------------------------------------------------------
+ * Node stored with a data type the reader does not allocate for
+ * ------------------------------------------------------------------- */
+
+/* The Zone_t size array stored as U4 (unsigned), a valid storage type
+   that cgi_read_node_data() had no allocation case for, so the data
+   was read through an unset pointer. It must be rejected. */
+static int case_zone_unsupported_type(const char *fname, int file_type)
+{
+    int cgio, fn, ier;
+    double id;
+    cgsize_t dims[2] = {3, 3};
+    unsigned int data[9] = {3, 3, 3, 2, 2, 2, 0, 0, 0};
+
+    if (write_base_file(fname, file_type)) return 1;
+    if (open_node(fname, CGIO_MODE_MODIFY, "/Base/Zone", &cgio, &id))
+        FAIL("cannot open Zone node");
+    ier = cgio_set_dimensions(cgio, id, "U4", 2, dims) ||
+          cgio_write_all_data(cgio, id, data);
+    cgio_close_file(cgio);
+    if (ier) FAIL("cannot rewrite Zone as U4");
+
+    if (cg_open(fname, CG_MODE_READ, &fn) == CG_OK) {
+        cg_close(fn);
+        FAIL("cg_open accepted a U4 Zone_t node");
+    }
+    return 0;
+}
+
+/* ---------------------------------------------------------------------
  * Node dimension count larger than the caller's buffer
  *
  * cgi_read_string() passed a 2-element array to cgi_read_node(), which
@@ -292,6 +321,8 @@ int main(int argc, char *argv[])
 #endif
         {"PointRange with one corner",      case_range_one_corner, FORMAT_ALL},
         {"PointList wider than index dim",  case_list_wider_than_index_dim,
+                                                                  FORMAT_ALL},
+        {"Zone_t with unsupported type",    case_zone_unsupported_type,
                                                                   FORMAT_ALL},
     };
     static const struct { int flag, type; const char *name; } formats[] = {

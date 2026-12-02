@@ -8007,11 +8007,32 @@ int cgi_read_subregion(int in_link, double parent_id, int *nsubreg,
     return CG_OK;
 }
 
+/* Allocate the in-memory buffer for size values of a node's data_type,
+   with room for a terminator after C1 data. Returns 1, with *data set to
+   NULL, if data_type is not one the library reads. */
+static int cgi_alloc_node_data(const char_33 data_type, cgsize_t size,
+                               void **data)
+{
+    size_t elem;
+
+    *data = NULL;
+    if (strcmp(data_type, "I4") && strcmp(data_type, "I8") &&
+        strcmp(data_type, "R4") && strcmp(data_type, "R8") &&
+        strcmp(data_type, "C1") && strcmp(data_type, "X4") &&
+        strcmp(data_type, "X8"))
+        return 1;
+    elem = size_of(data_type);
+    *data = cgi_malloc((size_t)size + (strcmp(data_type, "C1") ? 0 : 1), elem);
+    return 0;
+}
+
 int cgi_read_node_data(double node_id, char_33 data_type,
     int* ndim, cgsize_t* dim_vals, void** data)
 {
     int n;
     cgsize_t size = 1;
+
+    data[0] = NULL;
 
     /* read node data type */
     if (cgio_get_data_type(cg->cgio, node_id, data_type)) {
@@ -8035,15 +8056,19 @@ int cgi_read_node_data(double node_id, char_33 data_type,
         cgi_error("Error reading node data");
         return CG_ERROR;
     }
-    if (strcmp(data_type, "I4") == 0) data[0] = CGNS_NEW(int, size);
-    else if (strcmp(data_type, "I8") == 0) data[0] = CGNS_NEW(cglong_t, size);
-    else if (strcmp(data_type, "R4") == 0) data[0] = CGNS_NEW(float, size);
-    else if (strcmp(data_type, "R8") == 0) data[0] = CGNS_NEW(double, size);
-    else if (strcmp(data_type, "C1") == 0) data[0] = CGNS_NEW(char, size + 1);
+    /* The type comes from the file. Reject types the library has no
+       in-memory form for, rather than reading into an unset pointer. */
+    if (cgi_alloc_node_data(data_type, size, data)) {
+        cgi_error("Error reading node data: unsupported data type '%s'",
+                  data_type);
+        return CG_ERROR;
+    }
 
     /* read data */
     if (cgio_read_all_data_type(cg->cgio, node_id, data_type, data[0])) {
         cg_io_error("cgio_read_all_data_type");
+        CGNS_FREE(data[0]);
+        data[0] = NULL;
         return CG_ERROR;
     }
     return CG_OK;
@@ -8055,6 +8080,8 @@ int cgi_read_node(double node_id, char_33 name, char_33 data_type,
 {
     int n;
     cgsize_t size=1;
+
+    if (data_flag && data) data[0] = NULL;
 
      /* name of node */
     if (cgio_get_name(cg->cgio, node_id, name)) {
@@ -8087,15 +8114,19 @@ int cgi_read_node(double node_id, char_33 name, char_33 data_type,
         cgi_error("Error reading node %s",name);
         return CG_ERROR;
     }
-    if (strcmp(data_type,"I4")==0) data[0]=CGNS_NEW(int, size);
-    else if (strcmp(data_type,"I8")==0) data[0]=CGNS_NEW(cglong_t, size);
-    else if (strcmp(data_type,"R4")==0) data[0]=CGNS_NEW(float, size);
-    else if (strcmp(data_type,"R8")==0) data[0]=CGNS_NEW(double, size);
-    else if (strcmp(data_type,"C1")==0) data[0]=CGNS_NEW(char, size+1);
+    /* The type comes from the file. Reject types the library has no
+       in-memory form for, rather than reading into an unset pointer. */
+    if (cgi_alloc_node_data(data_type, size, data)) {
+        cgi_error("Error reading node %s: unsupported data type '%s'",
+                  name, data_type);
+        return CG_ERROR;
+    }
 
      /* read data */
     if (cgio_read_all_data_type(cg->cgio, node_id, data_type, data[0])) {
         cg_io_error("cgio_read_all_data_type");
+        CGNS_FREE(data[0]);
+        data[0] = NULL;
         return CG_ERROR;
     }
     return CG_OK;
