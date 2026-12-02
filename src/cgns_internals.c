@@ -536,7 +536,7 @@ int cgi_read_zone(cgns_zone *zone)
     int n, ndim;
     int in_link = zone->link ? 1 : zone->in_link;
     char_33 data_type;
-    void *vdata;
+    void *vdata = NULL;
     double *id;
     cgsize_t dim_vals[12];
 
@@ -549,10 +549,14 @@ int cgi_read_zone(cgns_zone *zone)
      /* verify data read */
     if (ndim!=2) {
         cgi_error("Wrong number of dimension for a Zone_t node");
+        CGNS_FREE(vdata);
         return CG_ERROR;
     }
      /* ZoneType_t */
-    if (cgi_read_zonetype(zone->id, zone->name, &zone->type)) return CG_ERROR;
+    if (cgi_read_zonetype(zone->id, zone->name, &zone->type)) {
+        CGNS_FREE(vdata);
+        return CG_ERROR;
+    }
 
      /* Set IndexDimension of zone */
     if (zone->type==CGNS_ENUMV(Structured)) zone->index_dim=Cdim;
@@ -564,6 +568,7 @@ int cgi_read_zone(cgns_zone *zone)
     if (dim_vals[0]!=zone->index_dim || ((cg->version==1050 && dim_vals[1]!=2)
         || (cg->version>=1100 && dim_vals[1]!=3))) {
         cgi_error("Wrong number of dimension values for Zone_t %s",zone->name);
+        CGNS_FREE(vdata);
         return CG_ERROR;
     }
 
@@ -581,12 +586,16 @@ int cgi_read_zone(cgns_zone *zone)
             check the product actually but the component of mesh_dim. 
         */
         if (zone->type == CGNS_ENUMV(Structured)) {
-            if (cgi_check_dimensions(zone->index_dim, mesh_dim)) return 1;
+            if (cgi_check_dimensions(zone->index_dim, mesh_dim)) {
+                CGNS_FREE(vdata);
+                return 1;
+            }
         }
         else{
             for (n=0; n<zone->index_dim; ++n) {
                 if (mesh_dim[n] > CG_MAX_INT32) {
                     cgi_error("array size exceeds that for a 32-bit integer");
+                    CGNS_FREE(vdata);
                     return 1;
                 }
             }
@@ -611,6 +620,7 @@ int cgi_read_zone(cgns_zone *zone)
     else {
         cgi_error("Unsupported data type for Zone_t node %s= %s",
                zone->name, data_type);
+        CGNS_FREE(vdata);
         return CG_ERROR;
     }
     CGNS_FREE(vdata);
@@ -2669,7 +2679,10 @@ int cgi_read_zboco(int in_link, double parent_id, cgns_zboco **zboco)
             zboco[0]->boco[n].id = id[n];
             zboco[0]->boco[n].link = cgi_read_link(id[n]);
             zboco[0]->boco[n].in_link = linked;
-            if (cgi_read_boco(&zboco[0]->boco[n])) return CG_ERROR;
+            if (cgi_read_boco(&zboco[0]->boco[n])) {
+                CGNS_FREE(id);
+                return CG_ERROR;
+            }
         }               /* loop through BC_t nodes      */
         CGNS_FREE(id);
     }
