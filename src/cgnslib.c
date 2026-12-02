@@ -19965,7 +19965,8 @@ int cg_ptset_read(cgsize_t *pnts)
     if (ptset == 0) return ier;
     if (ptset->npts <= 0) return CG_OK;
 
-    size = ptset->size_of_patch;
+    /* npts index tuples, as reported by cg_ptset_info: 2 for a range */
+    size = ptset->npts;
     if (posit_base && posit_zone) {
         size *= cg->base[posit_base-1].zone[posit_zone-1].index_dim;
     } else {
