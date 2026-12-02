@@ -238,6 +238,25 @@ if (CGNS_ENABLE_TESTS)
 
   endforeach()
 
+  # Corrupts every node of the files the tests above write, one change at a
+  # time, and checks that cg_open fails cleanly. Thousands of forked runs, so
+  # it is opt-in and labelled "stress"; run it after the other tests:
+  #   ctest -LE stress && ctest -L stress
+  if (CGNS_ENABLE_STRESS_TESTS AND UNIX)
+    add_executable(stress_open stress_open.c)
+    target_link_libraries(stress_open PRIVATE ${TESTS_LK_LIBS})
+    add_test(NAME stress_open COMMAND stress_open .
+      test.cgns bcdata.cgns family_tree.cgns elemtest.cgns rind.cgns
+      gotest.cgns high_order.cgns particle_coord_and_ptset_test.cgns
+      array.cgns extensions.cgns multifam.cgns reshape.cgns
+      test_charlen_field.cgns)
+    set_tests_properties(stress_open PROPERTIES
+      LABELS stress
+      DEPENDS "${C_TESTS_LIST}"
+      RUN_SERIAL TRUE
+      TIMEOUT 10800)
+  endif()
+
   # ------------------------------------------------------------------------
   # Validate the high-order files with cgnscheck, in default and strict mode.
   #
