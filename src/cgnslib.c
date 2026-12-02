@@ -566,6 +566,18 @@ int cg_is_cgns(const char *filename, int *file_type)
  * The open_parallel parameter controls HDF5 access mode behavior:
  *   open_parallel=0: Force NATIVE mode (used by cg_open)
  *   open_parallel=1: Preserve PARALLEL mode set by caller (used by cgp_open) */
+/* Free the file table once no file is open. File numbers keep counting
+   up from file_number_offset, so a stale handle never matches a new file. */
+static void cgi_release_files(void)
+{
+    file_number_offset = n_cgns_files;
+    free(cgns_files);
+    cg = NULL;
+    cgns_files = NULL;
+    cgns_file_size = 0;
+    n_cgns_files = 0;
+}
+
 int cgi_open(const char *filename, int mode, int open_parallel, int *fn)
 {
     int cgio, filetype;
@@ -631,9 +643,15 @@ int cgi_open(const char *filename, int mode, int open_parallel, int *fn)
     n_cgns_files++;
     (*fn) = n_cgns_files + file_number_offset;
 
+    /* The slot may come from realloc, so clear it: the error path below
+       frees whatever it points to. */
+    memset(cg, 0, sizeof(cgns_file));
+    cg->cgio = cgio;
+    cg->mode = mode;
+
     if (cgio_get_file_type(cgio, &filetype)) {
         cg_io_error("cgio_get_file_type");
-        return CG_ERROR;
+        goto error_close;
     }
 
     /* Keep in-memory copy of cgns file 'header' information */
@@ -664,12 +682,12 @@ int cgi_open(const char *filename, int mode, int open_parallel, int *fn)
 
         if (cgi_new_node(cg->rootid, "CGNSLibraryVersion",
             "CGNSLibraryVersion_t", &dummy_id, "R4", 1, &dim_vals,
-            (void *)&FileVersion)) return CG_ERROR;
+            (void *)&FileVersion)) goto error_close;
     }
     else {
 
      /* read file version from file and set cg->version = FileVersion*1000 */
-        if (cg_version(cg->file_number, &FileVersion)) return CG_ERROR;
+        if (cg_version(cg->file_number, &FileVersion)) goto error_close;
 
      /* Check that the library version is at least as recent as the one used
         to create the file being read */
@@ -680,7 +698,7 @@ int cgi_open(const char *filename, int mode, int open_parallel, int *fn)
                as long as the 1st digit of the versions are equal */
             if ((cg->version / 1000) > (CGNSLibVersion / 1000)) {
                 cgi_error("A more recent version of the CGNS library created the file. Therefore, the CGNS library needs updating before reading the file '%s'.",filename);
-                return CG_ERROR;
+                goto error_close;
             }
             /* warn only if different in second digit */
             if ((cg->version / 100) > (CGNSLibVersion / 100)) {
@@ -700,18 +718,18 @@ int cgi_open(const char *filename, int mode, int open_parallel, int *fn)
     if (cgio_file_version(cg->cgio, cg->dtb_version, cg->creation_date,
             cg->modify_date)) {
         cg_io_error("cgio_file_version");
-        return CG_ERROR;
+        goto error_close;
     }
     if (cgio_library_version(cg->cgio, cg->adf_lib_version)) {
         cg_io_error("cgio_library_version");
-        return CG_ERROR;
+        goto error_close;
     }
 
     /* read CGNS file */
     if (mode == CG_MODE_READ || mode == CG_MODE_MODIFY) {
         int nnod;
         double *id;
-        if (cgi_read()) return CG_ERROR;
+        if (cgi_read()) goto error_close;
 
         /* update version number in modify mode */
         if (cg->version < CGNSLibVersion && mode == CG_MODE_MODIFY &&
@@ -728,11 +746,11 @@ int cgi_open(const char *filename, int mode, int open_parallel, int *fn)
 
             if (cgi_get_nodes(cg->rootid, "CGNSLibraryVersion_t",
                     &nnod, &id))
-                return CG_ERROR;
+                goto error_close;
             if (nnod) {
                 if (cgio_write_all_data(cg->cgio, id[0], &FileVersion)) {
                     cg_io_error("cgio_write_all_data");
-                    return CG_ERROR;
+                    goto error_close;
                 }
                 free(id);
             }
@@ -740,7 +758,7 @@ int cgi_open(const char *filename, int mode, int open_parallel, int *fn)
                 dim_vals = 1;
                 if (cgi_new_node(cg->rootid, "CGNSLibraryVersion",
                     "CGNSLibraryVersion_t", &dummy_id, "R4", 1, &dim_vals,
-                    (void *)&FileVersion)) return CG_ERROR;
+                    (void *)&FileVersion)) goto error_close;
             }
         }
     } else {
@@ -754,6 +772,16 @@ int cgi_open(const char *filename, int mode, int open_parallel, int *fn)
 #endif
 
     return CG_OK;
+
+error_close:
+    /* Release the file and whatever cgi_read() built before failing,
+       so a failed open leaks neither memory nor the file handle. */
+    cgio_close_file(cgio);
+    n_open--;
+    cgi_free_file(cg);
+    cg->mode = CG_MODE_CLOSED;
+    if (n_open == 0) cgi_release_files();
+    return CG_ERROR;
 }
 
 /**
@@ -977,14 +1005,7 @@ int cg_close(int fn)
 
     /* if all files are closed, free up memory */
 
-    if (n_open == 0) {
-      file_number_offset = n_cgns_files;
-      free (cgns_files);
-      cg = NULL;
-      cgns_files = NULL;
-      cgns_file_size = 0;
-      n_cgns_files = 0;
-    }
+    if (n_open == 0) cgi_release_files();
 
 #ifdef __CG_MALLOC_H__
     fprintf(stderr, "CGNS MEM_DEBUG: after  close:files %d/%d: memory %d/%d: calls %d/%d\n", n_open,
