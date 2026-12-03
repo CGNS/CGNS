@@ -1,0 +1,35 @@
+release_docs/RELEASE.txt
+  s_8b56d147d00048::t_c5a0636774ae53 38-51
+src/cgnsKeywords.h
+  s_8b56d147d00048::t_17583adc867dc2 250-251,254,263-265
+src/cgns_f.F90
+  s_8b56d147d00048::t_e1183f765a033c 449,460-463,976-977
+src/cgns_header.h
+  s_8b56d147d00048::t_a90dbda1109ff7 1410-1416
+src/cgns_internals.c
+  s_8b56d147d00048::t_5e2e3647e7bf50 1785-1786,4842-4843,5173-5176,7437-7452,7573-7580,7587-7633
+src/cgnslib.c
+  s_8b56d147d00048::t_7bf2ff9a17090f 237-238,3621-3625,3657-3658,8079-8083,8144-8148,8164-8165,8168-8171,8195-8207,8398-8402,8434-8435,9242-9248,19190-19191,19231-19239,19272-19276,19283-19284,19286-19297,19301-19303
+src/cgnslib.h
+  s_8b56d147d00048::t_b4241474f08ab4 454-462,465
+src/cgnstools/cgnsview/cgns.tcl
+  s_8b56d147d00048::t_7a53970a9b360a 296-297,517-518
+src/tests/test_ptset_datasize.c
+  s_8b56d147d00048::t_4b16ed3700d4c6 117-119
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7f9dc863792c4315f00ec08e563db3eb6699d755",
+  "prompts": {},
+  "sessions": {
+    "s_8b56d147d00048": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "44abbd12-5745-4fb8-8f4d-d834aaa1a730",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}
