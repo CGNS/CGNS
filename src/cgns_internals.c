@@ -1836,10 +1836,31 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
  * the file is opened rather than when someone happens to read it.  It works from
  * the structures cgi_read_user_data has already populated, so unlike the v3
  * arrangement it issues no cgio calls of its own. */
+/* |E| of a high-order block, the element count CharacteristicLength must
+ * cover: the size of the point set, or every cell (element dimension ==
+ * CellDimension) of the zone for a whole-zone block.  CG_NODE_NOT_FOUND when
+ * the zone has no sections, so there is nothing to compare against. */
+int cgi_charlen_block_nelem(const cgns_sol *sol, const cgns_zone *zone,
+                            int cell_dim, cgsize_t *nelem)
+{
+    *nelem = 0;
+    if (sol->ptset != NULL) {
+        *nelem = sol->ptset->size_of_patch;
+        return CG_OK;
+    }
+    if (zone == NULL || zone->nsections <= 0) return CG_NODE_NOT_FOUND;
+    return cgi_ho_zone_ncells(zone, cell_dim, nelem);
+}
+
 static int cgi_check_interp_metadata(const cgns_sol *sol, const cgns_zone *zone,
                                      int phys_dim, int cell_dim)
 {
     int u, a;
+
+    /* Scoped like the v3-layout rule (cgi_check_charlen_field): on a solution
+     * without InterpolationDegrees, a UserDefinedData_t of this name is
+     * ordinary user data. */
+    if (sol->spatialDegree < 0) return CG_OK;
 
     for (u = 0; u < sol->nuser_data; u++) {
         const cgns_user_data *ud = &sol->user_data[u];
@@ -1881,30 +1902,18 @@ static int cgi_check_interp_metadata(const cgns_sol *sol, const cgns_zone *zone,
             return CG_ERROR;
         }
 
-        /* Element count must agree with the block: the number of elements
-         * listed by the point set, or every cell of the zone for a whole-zone
-         * block. */
+        /* Element count must agree with the block (cgi_charlen_block_nelem). */
         {
             cgsize_t nelem = (cl->data_dim == 1) ? cl->dim_vals[0]
                                                  : cl->dim_vals[1];
-            if (sol->ptset != NULL) {
-                if (nelem != sol->ptset->size_of_patch) {
-                    cgi_error("CharacteristicLength in FlowSolution '%s' covers %"
-                              PRIdCGSIZE " elements but the block lists %"
-                              PRIdCGSIZE, sol->name, nelem,
-                              sol->ptset->size_of_patch);
-                    return CG_ERROR;
-                }
-            }
-            else if (zone != NULL && zone->nsections > 0) {
-                cgsize_t ncell = 0;
-                if (cgi_ho_zone_ncells(zone, cell_dim, &ncell)) return CG_ERROR;
-                if (nelem != ncell) {
-                    cgi_error("CharacteristicLength in FlowSolution '%s' covers %"
-                              PRIdCGSIZE " elements but the zone has %"
-                              PRIdCGSIZE " cells", sol->name, nelem, ncell);
-                    return CG_ERROR;
-                }
+            cgsize_t want = 0;
+            int ier = cgi_charlen_block_nelem(sol, zone, cell_dim, &want);
+            if (ier == CG_ERROR) return CG_ERROR;
+            if (ier == CG_OK && nelem != want) {
+                cgi_error("CharacteristicLength in FlowSolution '%s' covers %"
+                          PRIdCGSIZE " elements but the block has %"
+                          PRIdCGSIZE, sol->name, nelem, want);
+                return CG_ERROR;
             }
         }
     }

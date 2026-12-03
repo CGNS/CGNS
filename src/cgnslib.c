@@ -9298,11 +9298,13 @@ int cg_sol_characteristic_length_read(int fn, int B, int Z, int S,
  * on a high-order FlowSolution_t whose zone family carries a
  * CartesianMonomialsPascal node at the solution's degrees, so InterpolationDegrees
  * and the family's SolutionInterpolation_t must be written first. */
-static int cgi_check_charlen_allowed(int B, int Z, const cgns_sol *sol)
+static int cgi_check_charlen_allowed(int B, int Z, const cgns_sol *sol,
+                                     cgsize_t numElements)
 {
     const cgns_zone *zone = &cg->base[B-1].zone[Z-1];
     const cgns_family *fam;
     int n;
+    cgsize_t want = 0;
 
     if (!cgi_sol_has_ho_basis(sol, zone)) {
         cgi_error("CharacteristicLength is valid only on a high-order "
@@ -9316,8 +9318,20 @@ static int cgi_check_charlen_allowed(int B, int Z, const cgns_sol *sol)
             const cgns_solutionInterpolation *si = &fam->solutioninterpolations[n];
             if (si->spatialDegree == sol->spatialDegree &&
                 si->temporalDegree == sol->temporalDegree &&
-                si->interpolationName == CGNS_ENUMV(CartesianMonomialsPascal))
+                si->interpolationName == CGNS_ENUMV(CartesianMonomialsPascal)) {
+                /* |E| must match, as the reader requires
+                 * (cgi_check_interp_metadata). */
+                n = cgi_charlen_block_nelem(sol, zone, cg->base[B-1].cell_dim, &want);
+                if (n == CG_ERROR) return CG_ERROR;
+                if (n == CG_OK && numElements != want) {
+                    cgi_error("CharacteristicLength: numElements %" PRIdCGSIZE
+                              " does not match the %" PRIdCGSIZE " elements "
+                              "FlowSolution_t '%s' covers", numElements, want,
+                              sol->name);
+                    return CG_ERROR;
+                }
                 return CG_OK;
+            }
         }
     }
     cgi_error("CharacteristicLength is valid only when the solution's "
@@ -9387,7 +9401,7 @@ int cg_sol_characteristic_length_create(int fn, int B, int Z, int S,
         return CG_ERROR;
     }
 
-    if (cgi_check_charlen_allowed(B, Z, sol)) return CG_ERROR;
+    if (cgi_check_charlen_allowed(B, Z, sol, numElements)) return CG_ERROR;
 
     if (cgi_interp_metadata_node(sol, 1, &container_id)) return CG_ERROR;
 
@@ -9768,7 +9782,7 @@ int cg_sol_characteristic_length_write(int fn, int B, int Z, int S,
         }
     }
 
-    if (cgi_check_charlen_allowed(B, Z, sol)) return CG_ERROR;
+    if (cgi_check_charlen_allowed(B, Z, sol, numElements)) return CG_ERROR;
 
     /* The factors live inside the InterpolationMetadata container, never
      * directly under the FlowSolution_t, so that they are not one of its
