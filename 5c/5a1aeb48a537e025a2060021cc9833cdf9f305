@@ -1,0 +1,21 @@
+release_docs/RELEASE.txt
+  s_8b56d147d00048::t_068fc4056c3618 194-196
+src/tools/cgnscheck.c
+  s_8b56d147d00048::t_a8304b7343e3da 1774-1792,2977-2995,3186-3189,3193-3197,3228-3242,4624-4661,4671-4672,4692-4693,4743-4748,4761-4762,4781-4782,4857-4862,4878-4879,5083-5088,5095-5096,5098-5099,5108-5113
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5c5a1aeb48a537e025a2060021cc9833cdf9f305",
+  "prompts": {},
+  "sessions": {
+    "s_8b56d147d00048": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "44abbd12-5745-4fb8-8f4d-d834aaa1a730",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}
