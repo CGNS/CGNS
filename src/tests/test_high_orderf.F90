@@ -175,26 +175,6 @@
       if (ierr .ne. CG_OK) call cg_error_exit_f
       write(*,*) 'Solution monomial size for QUAD_4, degree 2: ', scoeff_size
 
-      ! Get Node Count
-      call cg_nelement_interpolation_read_f(cgfile, cgbase, cgfamily, &
-     &                                      neinterp, ierr)
-      if (ierr .ne. CG_OK) call cg_error_exit_f
-
-      call cg_nsolution_interpolation_read_f(cgfile, cgbase, cgfamily, &
-     &                                       nsinterp, ierr)
-      if (ierr .ne. CG_OK) call cg_error_exit_f
-
-      ! One ElementInterpolation_t (QUAD_9) and two SolutionInterpolation_t:
-      ! the degree-4 ParametricLagrange node and the degree-2 modal node.
-      if (neinterp .ne. 1 .or. nsinterp .ne. 2) then
-        write(*,*) 'ERROR: wrong interpolation node count.'
-        write(*,*) '       cg_nelement_interpolation_read_f = ', neinterp, &
-     &             ', should be 1.'
-        write(*,*) '       cg_nsolution_interpolation_read_f = ', nsinterp, &
-     &             ', should be 1.'
-        stop 1
-      endif
-
       deallocate(pu, pv, pw, pt)
 
       ! Test cg_solution_lagrange_interpolation_size_f.
@@ -248,6 +228,27 @@
       cgeinterp = 1
       cgsinterp = 1
       cgsol = 1
+
+      ! Get Node Count (a read: only in READ or MODIFY mode)
+      call cg_nelement_interpolation_read_f(cgfile, cgbase, cgfamily, &
+     &                                      neinterp, ierr)
+      if (ierr .ne. CG_OK) call cg_error_exit_f
+
+      call cg_nsolution_interpolation_read_f(cgfile, cgbase, cgfamily, &
+     &                                       nsinterp, ierr)
+      if (ierr .ne. CG_OK) call cg_error_exit_f
+
+      ! One ElementInterpolation_t (QUAD_9) and two SolutionInterpolation_t:
+      ! the degree-4 ParametricLagrange node and the degree-2 modal node.
+      if (neinterp .ne. 1 .or. nsinterp .ne. 2) then
+        write(*,*) 'ERROR: wrong interpolation node count.'
+        write(*,*) '       cg_nelement_interpolation_read_f = ', neinterp, &
+     &             ', should be 1.'
+        write(*,*) '       cg_nsolution_interpolation_read_f = ', nsinterp, &
+     &             ', should be 1.'
+        stop 1
+      endif
+
 
       ! Test cg_element_lagrange_interpolation_count_f
       write(*,*) 'Testing cg_element_lagrange_interpolation_count_f ...'

@@ -260,21 +260,11 @@ do HO QUAD elements (NOT following standard SIDS ordering)
         fflush(stderr);fflush(stdout);
     }
     
-    /* Get Node Count */
-    if (cg_nelement_interpolation_read(cgfile, cgbase,cgfamily,&neinterp) ||
-        cg_nsolution_interpolation_read(cgfile, cgbase,cgfamily,&nsinterp) )
+    /* The node counts are reads, refused in CG_MODE_WRITE like every other
+     * read; they are checked after the file is reopened below. */
+    if (cg_nsolution_interpolation_read(cgfile, cgbase, cgfamily, &nsinterp) == CG_OK)
     {
-        fprintf(stderr,"ERROR: Impossible to get the interpolation node count.\n");
-        cg_error_exit();
-    }
-    
-    /* One ElementInterpolation_t (QUAD) and two SolutionInterpolation_t
-     * blocks: degree 3 (used by the FlowSolution_t below) and degree 4. */
-    if (neinterp != 1 || nsinterp != 2)
-    {
-        fprintf(stderr,"ERROR: wrong interpolation node count.\n");
-        fprintf(stderr,"       cg_nelement_interpolation_read = %d, should be 1.\n",neinterp);
-        fprintf(stderr,"       cg_nsolution_interpolation_read = %d, should be 2.\n",nsinterp);
+        fprintf(stderr,"ERROR: cg_nsolution_interpolation_read should be refused in CG_MODE_WRITE\n");
         cg_error_exit();
     }
     free(pu); free(pv);
@@ -342,6 +332,22 @@ do HO QUAD elements (NOT following standard SIDS ordering)
     
     printf ("reading cgns file high_order.cgns in READ mode ...\n");
     if (cg_open ("high_order.cgns", CG_MODE_READ, &cgfile)) cg_error_exit();
+
+    /* One ElementInterpolation_t (QUAD) and two SolutionInterpolation_t
+     * blocks: degree 3 (used by the FlowSolution_t) and degree 4. */
+    if (cg_nelement_interpolation_read(cgfile, cgbase,cgfamily,&neinterp) ||
+        cg_nsolution_interpolation_read(cgfile, cgbase,cgfamily,&nsinterp) )
+    {
+        fprintf(stderr,"ERROR: Impossible to get the interpolation node count.\n");
+        cg_error_exit();
+    }
+    if (neinterp != 1 || nsinterp != 2)
+    {
+        fprintf(stderr,"ERROR: wrong interpolation node count.\n");
+        fprintf(stderr,"       cg_nelement_interpolation_read = %d, should be 1.\n",neinterp);
+        fprintf(stderr,"       cg_nsolution_interpolation_read = %d, should be 2.\n",nsinterp);
+        cg_error_exit();
+    }
 
     // Get Information from Current Zone
     if (cg_zone_read(cgfile, cgbase,cgzone,zonename,sizeread) ) cg_error_exit();
