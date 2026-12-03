@@ -1,16 +1,15 @@
 /*
  * test_charlen_parallel.c -- distributed write of CharacteristicLength.
  *
- * cg_sol_characteristic_length_partial_write() exists for exactly one reason:
- * the normalisation factors of a Cartesian modal solution are per-element data,
- * of the same order as a solution field, and no rank of a partitioned run holds
- * the whole array that cg_sol_characteristic_length_write() demands.  The ranged
- * writer takes rmin/rmax over the element axis so a rank writes only what it
- * owns.
+ * The normalisation factors of a Cartesian modal solution are per-element
+ * data, of the same order as a solution field, and no rank of a partitioned
+ * run holds the whole array that cg_sol_characteristic_length_write() demands.
+ * cg_sol_characteristic_length_create() declares the full extent collectively;
+ * cgp_sol_characteristic_length_write_data() then takes rmin/rmax over the
+ * element axis so a rank writes only what it owns.
  *
- * That is the distributed case, and it had no parallel coverage: the serial
- * suite exercises the ranged writer from one process, which cannot catch a
- * collective-participation or global-offset error.
+ * The serial suite exercises the ranged writer from one process, which cannot
+ * catch a collective-participation or global-offset error.
  *
  * Structure mirrors test_high_order_parallel.c:
  *   - node creation is collective, the range writes are independent;
@@ -146,9 +145,11 @@ int main(int argc, char *argv[])
 
     MPI_Barrier(MPI_COMM_WORLD);   /* DIAGNOSTIC: all creates before any write */
 
-    /* Independent: each rank writes only the elements it owns, through the
-     * MPI-IO path.  The serial ranged writer cannot be used here -- see the
-     * note on cgp_sol_characteristic_length_write_data(). */
+    /* Collective: each rank writes only the elements it owns, through the
+     * MPI-IO path.  Here every rank owns elements, so the serial ranged writer
+     * would also work; it cannot serve a rank that owns none, which is why
+     * cgp_sol_characteristic_length_write_data() is the parallel call (see
+     * its note, and test_ho_parallel_dofs for the empty-rank case). */
     CHECK_ERROR(cgp_sol_characteristic_length_write_data(fn, B, Z, S, NSCALE,
                     rmin, rmax, h), "characteristic length parallel write");
 

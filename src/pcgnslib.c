@@ -1966,20 +1966,18 @@ int cgp_field_write_data(int fn, int B, int Z, int S, int F,
  * already exist, created collectively by cg_sol_characteristic_length_create(),
  * and each rank then writes only the elements it owns.
  *
- * This is a performance variant, not a correctness requirement.  Once the array
- * is created contiguously -- which cg_sol_characteristic_length_create() ensures,
- * and which is what actually fixed the distributed case -- the serial ranged
- * writer also composes correctly across ranks, since HDF5 independent writes to
- * disjoint hyperslabs of a contiguous dataset are well defined.  Verified: the
- * parallel test passes with either call.
- *
- * What this adds is the collective-capable MPI-IO path the field arrays use,
- * which matters at scale: the factors are per-element data, so on a large mesh
- * they are the same order of magnitude as a solution field, and collective I/O
- * outperforms independent writes there.
+ * This is the call to use in a parallel run; the serial ranged writer is the
+ * single-process path.  On a file opened with cgp_open() the serial writer's
+ * data transfer uses the parallel I/O mode set by cgp_pio_mode() (collective by
+ * default), so it composes across ranks only when every rank calls it with a
+ * non-empty range.  It rejects \p h_e = NULL, so a rank that owns no elements
+ * cannot take part, and in collective mode the other ranks then block in the
+ * write (verified: four ranks, one owning nothing, deadlock).  This call
+ * accepts an empty contribution and uses the same MPI-IO path as
+ * cgp_field_write_data().
  *
  * To indicate that a rank contributes no data, pass \p h_e = NULL; \p rmin and
- * \p rmax are then ignored.  The call remains collective.
+ * \p rmax are then ignored.  The call remains collective: every rank calls it.
  */
 int cgp_sol_characteristic_length_write_data(int fn, int B, int Z, int S,
     int nscale, cgsize_t rmin, cgsize_t rmax, const double *h_e)

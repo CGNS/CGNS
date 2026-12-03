@@ -9337,7 +9337,8 @@ static int cgi_check_charlen_allowed(int B, int Z, const cgns_sol *sol)
  * Creates the \c CharacteristicLength \c DataArray_t inside the
  * \c InterpolationMetadata container at its full extent, with its contents
  * left unwritten.  The factors are then supplied by one or more calls to
- * cg_sol_characteristic_length_partial_write().
+ * cg_sol_characteristic_length_partial_write() (single process) or
+ * cgp_sol_characteristic_length_write_data() (parallel).
  *
  * This exists to separate the *creation* of the array from the *writing* of
  * its contents, which a distributed writer must be able to do independently.
@@ -9477,9 +9478,17 @@ int cg_sol_characteristic_length_create(int fn, int B, int Z, int S,
  * map to contiguous storage, since \p nscale is the fast-varying axis, so a rank
  * owning a contiguous run of elements writes one hyperslab.
  *
- * Positivity is checked on the supplied range only; a range that is never
- * written leaves the file with undefined factors for those elements, which
- * cgnscheck reports when it validates the array.
+ * This is the single-process path.  In a parallel run use
+ * cgp_sol_characteristic_length_write_data(): this call rejects NULL \p h_e,
+ * so a rank owning no elements cannot take part in the (by default
+ * collective) transfer and the other ranks block.
+ *
+ * Positivity is checked on the supplied range only.  A range that is never
+ * written leaves undefined factors for those elements: the dataset is created
+ * without a fill value (H5D_FILL_TIME_NEVER), so they read back as whatever
+ * the storage holds.  cgnscheck checks only that every factor is strictly
+ * positive, so it reports them only if they happen to read as non-positive
+ * (or NaN); it cannot detect an unwritten range in general.
  *
  * \param[in] fn \FILE_fn
  * \param[in] B \B_Base
