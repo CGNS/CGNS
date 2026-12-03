@@ -10167,9 +10167,10 @@ int cg_field_write(int fn, int B, int Z, int S,
     cgsize_t m_dimvals[CGIO_MAX_DIMENSIONS];
 
     m_numdim = zone->index_dim;
+    /* cgi_sol_size() has set the cause (e.g. no basis resolves, naming the
+     * node or element type); leave it for cg_get_error() rather than
+     * replacing it with a generic message. */
     if ( cgi_sol_size(fn, B, Z, S, &m_numdim, &m_dimvals[0]) ) {
-      cg_error_print();
-      cgi_error("FlowSolution: Unable to retrieve field size to write");
       return CG_ERROR;
     }
 
@@ -10358,8 +10359,7 @@ int cg_field_general_write(int fn, int B, int Z, int S, const char *fieldname,
       * would produce a file the library itself rejects, so the copy is gone. */
     cgsize_t s_dimvals[CGIO_MAX_DIMENSIONS];
     if (cgi_sol_size(fn, B, Z, S, &s_numdim, &s_dimvals[0])) {
-        cg_error_print();
-        cgi_error("FlowSolution: Unable to retrieve field size to write");
+        /* the cause is already set by cgi_sol_size(); keep it */
         return CG_ERROR;
     }
 

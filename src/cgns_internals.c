@@ -1976,6 +1976,29 @@ int cgi_lagrange_count_admitted(CGNS_ENUMT(ElementType_t) basic, int p,
     }
 }
 
+/* 1 when et is an incomplete element tag with no defined interpolation space
+ * (TRI_9, TRI_12, TETRA_16/22/34, PENTA_24/33/38/66, PYRA_21/29/P4_29/50): an
+ * IsoParametric basis does not resolve for such an element.  0 otherwise,
+ * including for tags outside the seven families. */
+int cgi_iso_tag_undefined(CGNS_ENUMT(ElementType_t) et)
+{
+    CGNS_ENUMT(ElementType_t) basic;
+    int npe = 0;
+
+    if (INVALID_ENUM(et, NofValidElementTypes)) return 0;
+    basic = cgi_element_basic_type(et);
+    switch (basic) {
+    case CGNS_ENUMV(BAR_2):  case CGNS_ENUMV(TRI_3):   case CGNS_ENUMV(QUAD_4):
+    case CGNS_ENUMV(TETRA_4): case CGNS_ENUMV(PYRA_5): case CGNS_ENUMV(PENTA_6):
+    case CGNS_ENUMV(HEXA_8):
+        break;
+    default:
+        return 0;
+    }
+    npe = cgi_element_traits[et].npe;
+    return !cgi_lagrange_count_admitted(basic, cgi_element_order(et), npe);
+}
+
 /* CPEX-0045: which element tags an interpolation node may be keyed by.
  *   - the BAR, TRI, QUAD, TETRA, PYRA, PENTA and HEXA families: any type;
  *   - NGON_n and NFACE_n (polygonal / polyhedral cells): a
@@ -2098,7 +2121,34 @@ void cgi_ho_report_unsizable(const cgns_sol *sol, const cgns_zone *zone,
                 c->lagrangePts == NULL && nopts == NULL)
                 nopts = c;
         }
-        if (odd == NULL && nopts != NULL)
+        /* An IsoParametric node at this degree that does not resolve for a
+         * section whose tag has no defined space. */
+        const cgns_solutionInterpolation *iso = NULL;
+        CGNS_ENUMT(ElementType_t) isotag = CGNS_ENUMV(ElementTypeNull);
+        for (n = 0; odd == NULL && n < hofam->nsolutioninterpolation; n++) {
+            const cgns_solutionInterpolation *c = &hofam->solutioninterpolations[n];
+            if (c->spatialDegree == sol->spatialDegree &&
+                c->temporalDegree == sol->temporalDegree &&
+                c->interpolationName == CGNS_ENUMV(IsoParametric)) {
+                int k;
+                for (k = 0; k < zone->nsections; k++) {
+                    CGNS_ENUMT(ElementType_t) t = zone->section[k].el_type;
+                    if (cgi_element_basic_type(t) == c->type &&
+                        cgi_iso_tag_undefined(t)) {
+                        iso = c; isotag = t;
+                        break;
+                    }
+                }
+                if (iso != NULL) break;
+            }
+        }
+        if (odd == NULL && iso != NULL)
+            snprintf(msg, sizeof(msg), "FlowSolution '%s': IsoParametric "
+                     "SolutionInterpolation_t '%s' does not resolve for %s "
+                     "elements (no defined interpolation space), so high-order "
+                     "field lengths cannot be derived", sol->name, iso->name,
+                     cg_ElementTypeName(isotag));
+        else if (odd == NULL && nopts != NULL)
             snprintf(msg, sizeof(msg), "FlowSolution '%s': ParametricLagrange "
                      "SolutionInterpolation_t '%s' has no LagrangeControlPoints "
                      "(required; they fix N_DOFs), so high-order field lengths "
@@ -8808,6 +8858,12 @@ static int cgi_ho_ndofs(const cgns_family *family,
     case CGNS_ENUMV(IsoParametric):
         {
             const cgns_elementInterpolation *ei = NULL;
+            /* The element's own tag is the basis.  An incomplete tag with no
+             * defined interpolation space (TRI_9, TETRA_16, ...) provides
+             * none, so the element has no basis: the missing-basis path
+             * (writers refuse, readers warn and stop validating lengths),
+             * which cgi_ho_report_unsizable names. */
+            if (cgi_iso_tag_undefined(el_type)) return CG_NODE_NOT_FOUND;
             for (n = 0; n < family->nelementinterpolation; n++) {
                 if (family->elementinterpolations[n].type == el_type) {
                     ei = &family->elementinterpolations[n];

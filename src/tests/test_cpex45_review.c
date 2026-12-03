@@ -45,6 +45,10 @@
  *     point count may identify -- complete, or the admitted serendipity spaces
  *     (QUAD 4p, HEXA 12p-4 and (p+1)^3-(p-1)^3, PENTA 15 and PYRA 13 at p=2)
  *     -- on the solution side (write and read) and as mesh tags.
+ * 16. IsoParametric does not resolve for an element whose tag is incomplete
+ *     with no defined space (TRI_9): the missing-basis path -- field write
+ *     refused naming the cause, the file still opens; a TRI_10 element
+ *     resolves to its 10 nodes.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -1036,6 +1040,62 @@ static void test_lagrange_spaces(void)
           "ElementInterpolation_t keyed TRI_9 rejected on read");
 }
 
+
+/* 16. IsoParametric on an incomplete tag with no defined space. */
+static void test_iso_undefined_tag(void)
+{
+    int fn, B, Z, F, S, Fld, si, C, sec, dd;
+    cgsize_t sz[3] = {10, 1, 0}, dv[3];
+    cgsize_t tri9[9] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+    cgsize_t tri10[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    double x[10] = {0, 1, 0, .33, .67, .67, .33, 0, 0, .33};
+    double y[10] = {0, 0, 1, 0, 0, .33, .67, .67, .33, .33};
+    double d[10] = {0};
+
+    REQUIRE(cg_open("cpex45_iso_tri9.cgns", CG_MODE_WRITE, &fn));
+    REQUIRE(cg_base_write(fn, "Base", 2, 2, &B));
+    REQUIRE(cg_zone_write(fn, B, "Zone", sz, CGNS_ENUMV(Unstructured), &Z));
+    REQUIRE(cg_coord_write(fn, B, Z, CGNS_ENUMV(RealDouble), "CoordinateX", x, &C));
+    REQUIRE(cg_coord_write(fn, B, Z, CGNS_ENUMV(RealDouble), "CoordinateY", y, &C));
+    REQUIRE(cg_section_write(fn, B, Z, "Tri9", CGNS_ENUMV(TRI_9), 1, 1, 0, tri9, &sec));
+    REQUIRE(cg_family_write(fn, B, "Fam", &F));
+    REQUIRE(cg_goto(fn, B, "Zone_t", Z, NULL));
+    REQUIRE(cg_famname_write("Fam"));
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "IsoP3", CGNS_ENUMV(TRI_3), 3, 0,
+                                            CGNS_ENUMV(IsoParametric), &si));
+    REQUIRE(cg_sol_write(fn, B, Z, "FS", CGNS_ENUMV(InterpolationPoints), &S));
+    REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, S, 3, 0));
+    CHECK(cg_field_write(fn, B, Z, S, CGNS_ENUMV(RealDouble), "Density", d, &Fld) != CG_OK &&
+          strstr(cg_get_error(), "TRI_9") != NULL,
+          "IsoParametric on TRI_9: field write refused, naming TRI_9");
+    REQUIRE(cg_close(fn));
+    /* Missing-basis path on read: the file opens (lengths not validated). */
+    CHECK(cg_open("cpex45_iso_tri9.cgns", CG_MODE_READ, &fn) == CG_OK,
+          "file with IsoParametric on TRI_9 still opens");
+    cg_close(fn);
+
+    /* The complete tag resolves: TRI_10 at p=3 has 10 DOFs. */
+    REQUIRE(cg_open("cpex45_iso_tri10.cgns", CG_MODE_WRITE, &fn));
+    REQUIRE(cg_base_write(fn, "Base", 2, 2, &B));
+    REQUIRE(cg_zone_write(fn, B, "Zone", sz, CGNS_ENUMV(Unstructured), &Z));
+    REQUIRE(cg_coord_write(fn, B, Z, CGNS_ENUMV(RealDouble), "CoordinateX", x, &C));
+    REQUIRE(cg_coord_write(fn, B, Z, CGNS_ENUMV(RealDouble), "CoordinateY", y, &C));
+    REQUIRE(cg_section_write(fn, B, Z, "Tri10", CGNS_ENUMV(TRI_10), 1, 1, 0, tri10, &sec));
+    REQUIRE(cg_family_write(fn, B, "Fam", &F));
+    REQUIRE(cg_goto(fn, B, "Zone_t", Z, NULL));
+    REQUIRE(cg_famname_write("Fam"));
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "IsoP3", CGNS_ENUMV(TRI_3), 3, 0,
+                                            CGNS_ENUMV(IsoParametric), &si));
+    REQUIRE(cg_sol_write(fn, B, Z, "FS", CGNS_ENUMV(InterpolationPoints), &S));
+    REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, S, 3, 0));
+    REQUIRE(cg_field_write(fn, B, Z, S, CGNS_ENUMV(RealDouble), "Density", d, &Fld));
+    REQUIRE(cg_close(fn));
+    REQUIRE(cg_open("cpex45_iso_tri10.cgns", CG_MODE_READ, &fn));
+    CHECK(cg_sol_size(fn, 1, 1, 1, &dd, dv) == CG_OK && dv[0] == 10,
+          "IsoParametric on TRI_10 sizes to 10");
+    cg_close(fn);
+}
+
 int main(void)
 {
     if (cg_set_file_type(CG_FILE_HDF5)) { /* fall back to the default */ }
@@ -1054,6 +1114,7 @@ int main(void)
     test_interp_key_rejected();
     test_api_review();
     test_lagrange_spaces();
+    test_iso_undefined_tag();
     if (nfail) {
         fprintf(stderr, "%d check(s) failed\n", nfail);
         return 1;

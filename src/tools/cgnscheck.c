@@ -2884,6 +2884,23 @@ static cgsize_t get_ho_data_size_list (ZONE *z, int fnum, int spatialDegree, int
  * MIXED section, are not part of the location domain -- and the lookup is made
  * per cell type, so a zone with several cell types is checked too. */
 
+/* The incomplete element tags for which CPEX-0045 defines no interpolation
+ * space (an IsoParametric basis does not resolve for them). */
+static int ho_incomplete_undefined (CGNS_ENUMT(ElementType_t) et)
+{
+    switch (et) {
+    case CGNS_ENUMV(TRI_9):    case CGNS_ENUMV(TRI_12):
+    case CGNS_ENUMV(TETRA_16): case CGNS_ENUMV(TETRA_22): case CGNS_ENUMV(TETRA_34):
+    case CGNS_ENUMV(PENTA_24): case CGNS_ENUMV(PENTA_33): case CGNS_ENUMV(PENTA_38):
+    case CGNS_ENUMV(PENTA_66):
+    case CGNS_ENUMV(PYRA_21):  case CGNS_ENUMV(PYRA_29):  case CGNS_ENUMV(PYRA_P4_29):
+    case CGNS_ENUMV(PYRA_50):
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 #define HO_RES_OK         0
 #define HO_RES_NOCELLS    1   /* the block covers no cells: nothing to resolve */
 #define HO_RES_NOBINDING  2   /* the zone has no FamilyName_t */
@@ -2896,6 +2913,8 @@ typedef struct {
     char famname[CG_MAX_NAME_LENGTH+1];
     char present[NofValidElementTypes];   /* cell types the block covers */
     char missing[NofValidElementTypes];   /* of those, the unresolved ones */
+    char isoundef[NofValidElementTypes];  /* of those, IsoParametric on a tag
+                                             with no defined space */
     int any_cmp;        /* some cell type resolves to CartesianMonomialsPascal */
     int any_userdef;    /* some cell type resolves to UserDefined */
 } HO_BASIS;
@@ -3005,6 +3024,15 @@ static void ho_resolve_basis (int os, int ot, HO_BASIS *b)
             nmissing++;
             continue;
         }
+        /* IsoParametric takes the element's own tag as the basis, and the
+         * incomplete tags with no defined space provide none. */
+        if (it == CGNS_ENUMV(IsoParametric) &&
+            ho_incomplete_undefined ((CGNS_ENUMT(ElementType_t))et)) {
+            b->missing[et] = 1;
+            b->isoundef[et] = 1;
+            nmissing++;
+            continue;
+        }
         if (it == CGNS_ENUMV(CartesianMonomialsPascal)) b->any_cmp = 1;
         if (it == CGNS_ENUMV(InterpolationTypeUserDefined)) b->any_userdef = 1;
     }
@@ -3062,6 +3090,22 @@ static void ho_report_basis (const HO_BASIS *b, int os, int ot)
         for (et = 0; et < NofValidElementTypes; et++) {
             CGNS_ENUMT(ElementType_t) basic;
             if (!b->missing[et]) continue;
+            if (b->isoundef[et]) {
+                if (strict_cpex45)
+                    error("the IsoParametric SolutionInterpolation_t at "
+                          "(spatialDegree=%d, temporalDegree=%d) does not resolve "
+                          "for %s elements, an incomplete tag with no defined "
+                          "interpolation space; field-length validation is "
+                          "disabled.", os, ot,
+                          cg_ElementTypeName((CGNS_ENUMT(ElementType_t))et));
+                else
+                    warning(1, "the IsoParametric SolutionInterpolation_t at "
+                               "(spatialDegree=%d, temporalDegree=%d) does not "
+                               "resolve for %s elements (no defined interpolation "
+                               "space); field-length validation is disabled.",
+                            os, ot, cg_ElementTypeName((CGNS_ENUMT(ElementType_t))et));
+                continue;
+            }
             if (cg_element_basic_element_type ((CGNS_ENUMT(ElementType_t))et,
                                                &basic) != CG_OK ||
                 basic < 0 || basic >= NofValidElementTypes)

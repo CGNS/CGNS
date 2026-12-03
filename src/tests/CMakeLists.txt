@@ -645,6 +645,21 @@ if (CGNS_ENABLE_TESTS)
     list(APPEND DIST_NODE_TESTS cgnscheck_cpex45_serendip_${MODE})
   endforeach()
 
+  # IsoParametric does not resolve for a TRI_9 element (no defined space):
+  # an error under -s, a warning otherwise -- never a silent pass.
+  add_test(NAME cgnscheck_cpex45_iso_tri9_strict
+           COMMAND cgnscheck -s cpex45_iso_tri9.cgns)
+  set_tests_properties(cgnscheck_cpex45_iso_tri9_strict PROPERTIES
+    PASS_REGULAR_EXPRESSION "ERROR:the IsoParametric SolutionInterpolation_t.*does not resolve for TRI_9"
+    FIXTURES_REQUIRED CPEX45_REVIEW_FILES TIMEOUT 120)
+  add_test(NAME cgnscheck_cpex45_iso_tri9_default
+           COMMAND cgnscheck cpex45_iso_tri9.cgns)
+  set_tests_properties(cgnscheck_cpex45_iso_tri9_default PROPERTIES
+    PASS_REGULAR_EXPRESSION "WARNING:the IsoParametric SolutionInterpolation_t.*does not resolve for TRI_9"
+    FIXTURES_REQUIRED CPEX45_REVIEW_FILES TIMEOUT 120)
+  list(APPEND DIST_NODE_TESTS cgnscheck_cpex45_iso_tri9_strict
+                              cgnscheck_cpex45_iso_tri9_default)
+
   # The CPEX-0045 v4 worked example (sec:worked-example), as written by the
   # spec's own listing, must validate cleanly in both modes.
   set_tests_properties(test_worked_example PROPERTIES FIXTURES_SETUP WORKED_EXAMPLE_FILE)
