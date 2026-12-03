@@ -8941,10 +8941,13 @@ int cg_sol_interpolation_degree_write(int fn, int B, int Z, int S,
     /* The cap above is necessary, not sufficient: the normative limit is that
      * the per-element degree-of-freedom count be representable (CPEX-0045
      * S Degree limits).  Which basis applies is decided per element by the
-     * family, but every basis this standard defines has at least the modal
-     * count C(p+d,d)*(q+1), d = CellDimension, so if even that overflows no
-     * conforming SolutionInterpolation_t can describe this block.  Exact
-     * per-type counts are checked by cg_solution_interpolation_write. */
+     * family, which is not known here, so this applies a conservative
+     * implementation bound: the simplex modal count C(p+d,d)*(q+1),
+     * d = CellDimension, must be representable.  That is not a lower bound
+     * on every basis -- a serendipity or IsoParametric basis can have fewer
+     * DOFs -- so a degree is refused here somewhat earlier than strictly
+     * necessary.  Exact per-type counts are checked by
+     * cg_solution_interpolation_write. */
     {
         static const CGNS_ENUMT(ElementType_t) simplex[4] = {
             CGNS_ENUMV(NODE), CGNS_ENUMV(BAR_2), CGNS_ENUMV(TRI_3),
