@@ -500,7 +500,7 @@ int cgi_read_base(cgns_base *base)
             base->zone[n].id = childlist[n].id;
             base->zone[n].link = cgi_read_link(childlist[n].id);
             base->zone[n].in_link = 0;
-            strcpy(base->zone[n].name, childlist[n].name);
+            snprintf(base->zone[n].name, sizeof(base->zone[n].name), "%s", childlist[n].name);
         }
     }
 
@@ -516,7 +516,7 @@ int cgi_read_base(cgns_base *base)
             base->pzone[n].id = childlist[n].id;
             base->pzone[n].link = cgi_read_link(childlist[n].id);
             base->pzone[n].in_link = 0;
-            strcpy(base->pzone[n].name, childlist[n].name);
+            snprintf(base->pzone[n].name, sizeof(base->pzone[n].name), "%s", childlist[n].name);
         }
     }
 
@@ -863,7 +863,7 @@ int cgi_read_family(cgns_family *family) /* ** FAMILY TREE ** */
             if (strlen(geoformat)>32) {
                 cgi_error("Geometry File Format is limited to 32 characters");
                 return CG_ERROR;
-            } else strcpy(geo->format, geoformat);
+            } else snprintf(geo->format, sizeof(geo->format), "%s", geoformat);
             CGNS_FREE(geoformat);
         } else {
             cgi_error("Incorrect definition of GeometryFormat_t");
@@ -4500,7 +4500,7 @@ int cgi_read_state_from_list(int in_link, const _childnode_t *nodelist, int nnod
     linked = state[0]->link ? 1 : in_link;
 
     /* Name */
-    strcpy(state[0]->name, nodelist[start].name);
+    snprintf(state[0]->name, sizeof(state[0]->name), "%s", nodelist[start].name);
 
     /* initialize dependents */
     state[0]->data_class = CGNS_ENUMV(DataClassNull);
@@ -4716,7 +4716,7 @@ int cgi_read_gravity_from_list(int in_link, const _childnode_t *nodelist, const 
     linked = gravity[0]->link ? 1 : in_link;
 
     /* Name */
-    strcpy(gravity[0]->name, nodelist[0].name);
+    snprintf(gravity[0]->name, sizeof(gravity[0]->name), "%s", nodelist[0].name);
 
     /* initialize dependents */
     gravity[0]->vector = 0;
@@ -4871,7 +4871,7 @@ int cgi_read_axisym_from_list(int in_link, _childnode_t* nodelist, int nnodes, c
     linked = axisym[0]->link ? 1 : in_link;
 
     /* Name */
-    strcpy(axisym[0]->name, nodelist[0].name);
+    snprintf(axisym[0]->name, sizeof(axisym[0]->name), "%s", nodelist[0].name);
     
     /* initialize dependents */
     axisym[0]->narrays = 0;
@@ -5129,7 +5129,7 @@ int cgi_read_rotating_from_list(int in_link, _childnode_t* nodelist, int nnodes,
     linked = rotating[0]->link ? 1 : in_link;
 
     /* Name */
-    strcpy(rotating[0]->name, nodelist[0].name);
+    snprintf(rotating[0]->name, sizeof(rotating[0]->name), "%s", nodelist[0].name);
     
     /* initialize dependents */
     rotating[0]->narrays = 0;
@@ -7839,7 +7839,7 @@ int cgi_read_subregion(int in_link, double parent_id, int *nsubreg,
                     reg[n].bcname->id = idi[i];
                     reg[n].bcname->link = cgi_read_link(idi[i]);
                     reg[n].bcname->in_link = in_link;
-                    strcpy(reg[n].bcname->name, name);
+                    snprintf(reg[n].bcname->name, sizeof(reg[n].bcname->name), "%s", name);
                     reg[n].bcname->text = text;
                 }
                 else if (0 == strcmp(name, "GridConnectivityRegionName")) {
@@ -7847,7 +7847,7 @@ int cgi_read_subregion(int in_link, double parent_id, int *nsubreg,
                     reg[n].gcname->id = idi[i];
                     reg[n].gcname->link = cgi_read_link(idi[i]);
                     reg[n].gcname->in_link = in_link;
-                    strcpy(reg[n].gcname->name, name);
+                    snprintf(reg[n].gcname->name, sizeof(reg[n].gcname->name), "%s", name);
                     reg[n].gcname->text = text;
                 }
                 else {
@@ -7872,7 +7872,7 @@ int cgi_read_subregion(int in_link, double parent_id, int *nsubreg,
                     reg[n].descr[j].id = idi[i];
                     reg[n].descr[j].link = cgi_read_link(idi[i]);
                     reg[n].descr[j].in_link = in_link;
-                    strcpy(reg[n].descr[j].name, name);
+                    snprintf(reg[n].descr[j].name, sizeof(reg[n].descr[j].name), "%s", name);
                     reg[n].descr[j].text = text;
                     j++;
                 }
@@ -14002,7 +14002,7 @@ static int cgi_add_posit(void *pos, char *label, int index, double id)
         return CG_ERROR;
     }
     posit_stack[posit_depth].posit = pos;
-    strcpy (posit_stack[posit_depth].label, label);
+    snprintf(posit_stack[posit_depth].label, sizeof(posit_stack[posit_depth].label), "%s", label);
     posit_stack[posit_depth].index = index;
     posit_stack[posit_depth].id = id;
     posit = &posit_stack[posit_depth++];
