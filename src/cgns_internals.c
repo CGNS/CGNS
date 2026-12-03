@@ -6121,6 +6121,7 @@ int cgi_read_discrete(int in_link, double parent_id, int *ndiscrete,
         if (discrete[0][n].location == CGNS_ENUMV(InterpolationPoints)) {
             cgi_error("DiscreteData_t '%s': GridLocation InterpolationPoints "
                       "is valid only under FlowSolution_t", discrete[0][n].name);
+            CGNS_FREE(id);
             return CG_ERROR;
         }
 
@@ -7917,6 +7918,7 @@ int cgi_read_subregion(int in_link, double parent_id, int *nsubreg,
         if (reg[n].location == CGNS_ENUMV(InterpolationPoints)) {
             cgi_error("ZoneSubRegion_t '%s': GridLocation InterpolationPoints "
                       "is valid only under FlowSolution_t", reg[n].name);
+            CGNS_FREE(id);
             return CG_ERROR;
         }
 
