@@ -4,6 +4,7 @@
 #include <math.h>
 #include "utils.h"
 #include "cgns_io.h"
+#include "ho_test_points.h"
 
 void fillQuadLagrangePoints(int order, double *u, double *v)
 {
@@ -631,8 +632,8 @@ do HO QUAD elements (NOT following standard SIDS ordering)
         cg_error_exit();
     }
     
-    error = cg_solution_interpolation_write(cgfile, cgbase,cgfamily,"5thOrderTriSolution",
-                                            CGNS_ENUMV(TRI_3),5,0,CGNS_ENUMV(ParametricLagrange),&cgsinterp);
+    error = cgt_sol_lagrange_write(cgfile, cgbase,cgfamily,"5thOrderTriSolution",
+                                            CGNS_ENUMV(TRI_3),5,0, &cgsinterp);
     
     if (error)
     {

@@ -31,6 +31,7 @@
 #include <string.h>
 #include "cgnslib.h"
 #include "cgns_io.h"
+#include "ho_test_points.h"
 
 static int check(int err, const char *what)
 {
@@ -105,6 +106,9 @@ static int write_tet_zone(const char *filename, int with_hexa,
     if (check(cg_family_write(fn, B, famname, &F), "family")) return 1;
     if (check(cg_solution_interpolation_write(fn, B, F, "TetP1",
               CGNS_ENUMV(TETRA_4), 1, 0, it, &si), "solinterp")) return 1;
+    if (it == CGNS_ENUMV(ParametricLagrange) &&
+        check(cgt_sol_lagrange_points(fn, B, F, si, CGNS_ENUMV(TETRA_4), 1, 0, 0),
+              "points")) return 1;
     if (check(cg_goto(fn, B, "Zone_t", Z, NULL), "goto zone")) return 1;
     if (check(cg_famname_write(bindname), "famname")) return 1;
 
@@ -166,6 +170,9 @@ static int write_tri_zone(const char *filename, int celldim, int physdim,
     if (check(cg_family_write(fn, B, "Fam", &F), "family")) return 1;
     if (check(cg_solution_interpolation_write(fn, B, F, "TriP1",
               CGNS_ENUMV(TRI_3), 1, 0, it, &si), "solinterp")) return 1;
+    if (it == CGNS_ENUMV(ParametricLagrange) &&
+        check(cgt_sol_lagrange_points(fn, B, F, si, CGNS_ENUMV(TRI_3), 1, 0, 0),
+              "points")) return 1;
     if (check(cg_goto(fn, B, "Zone_t", Z, NULL), "goto zone")) return 1;
     if (check(cg_famname_write("Fam"), "famname")) return 1;
     if (check(cg_sol_write(fn, B, Z, "FS", CGNS_ENUMV(InterpolationPoints), &S),
@@ -214,9 +221,28 @@ static int fixture_charlen_absent(void)
     if (check(cg_close(fn), "close")) return 1;
 
     /* ... then relabel the basis ParametricLagrange (3 points for TRI p=1,
-     * so the field length stays right) and leave the container behind. */
-    return patch_string(filename, "/Base/Fam/TriP1/InterpolationType",
-                        "ParametricLagrange");
+     * so the field length stays right), give it the LagrangeControlPoints a
+     * ParametricLagrange node requires, and leave the container behind. */
+    if (patch_string(filename, "/Base/Fam/TriP1/InterpolationType",
+                     "ParametricLagrange")) return 1;
+    {
+        int cgio;
+        double root, parent, id;
+        cgsize_t dims[2] = {2, 3};
+        double pts[6] = {-1, -1, 1, -1, -1, 1};   /* (u,v) per point */
+        if (cgio_open_file(filename, CGIO_MODE_MODIFY, CGIO_FILE_NONE, &cgio) ||
+            cgio_get_root_id(cgio, &root) ||
+            cgio_get_node_id(cgio, root, "/Base/Fam/TriP1", &parent) ||
+            cgio_create_node(cgio, parent, "LagrangeControlPoints", &id) ||
+            cgio_set_label(cgio, id, "DataArray_t") ||
+            cgio_set_dimensions(cgio, id, "R8", 2, dims) ||
+            cgio_write_all_data(cgio, id, pts) ||
+            cgio_close_file(cgio)) {
+            fprintf(stderr, "ERROR adding LagrangeControlPoints\n");
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static int fixture_userdef(void)

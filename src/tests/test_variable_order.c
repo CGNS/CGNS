@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cgnslib.h"
+#include "ho_test_points.h"
 
 #define N_ELEM  8
 #define N_VERT  (N_ELEM * 4)
@@ -56,12 +57,10 @@ static int test_variable_order_per_cell(void)
                             CGNS_ENUMV(Unstructured), &Z),   "zone"))       return 1;
     if (check(cg_family_write(fn, B, "VarOrderFam", &F),     "family"))     return 1;
 
-    if (check(cg_solution_interpolation_write(fn, B, F, "Tet_P2",
-              CGNS_ENUMV(TETRA_4), 2, 0,
-              CGNS_ENUMV(ParametricLagrange), &si1),          "SI P2"))     return 1;
-    if (check(cg_solution_interpolation_write(fn, B, F, "Tet_P3",
-              CGNS_ENUMV(TETRA_4), 3, 0,
-              CGNS_ENUMV(ParametricLagrange), &si2),          "SI P3"))     return 1;
+    if (check(cgt_sol_lagrange_write(fn, B, F, "Tet_P2",
+              CGNS_ENUMV(TETRA_4), 2, 0, &si1),          "SI P2"))     return 1;
+    if (check(cgt_sol_lagrange_write(fn, B, F, "Tet_P3",
+              CGNS_ENUMV(TETRA_4), 3, 0, &si2),          "SI P3"))     return 1;
 
     if (check(cg_sol_ptset_write(fn, B, Z, "FS_lowOrder",
               CGNS_ENUMV(InterpolationPoints),
@@ -146,12 +145,10 @@ static int test_variable_order_per_field(void)
                             CGNS_ENUMV(Unstructured), &Z),   "zone"))       return 1;
     if (check(cg_family_write(fn, B, "VarFieldFam", &F),     "family"))     return 1;
 
-    if (check(cg_solution_interpolation_write(fn, B, F, "Tet_P2",
-              CGNS_ENUMV(TETRA_4), 2, 0,
-              CGNS_ENUMV(ParametricLagrange), &si1),          "SI P2"))     return 1;
-    if (check(cg_solution_interpolation_write(fn, B, F, "Tet_P3",
-              CGNS_ENUMV(TETRA_4), 3, 0,
-              CGNS_ENUMV(ParametricLagrange), &si2),          "SI P3"))     return 1;
+    if (check(cgt_sol_lagrange_write(fn, B, F, "Tet_P2",
+              CGNS_ENUMV(TETRA_4), 2, 0, &si1),          "SI P2"))     return 1;
+    if (check(cgt_sol_lagrange_write(fn, B, F, "Tet_P3",
+              CGNS_ENUMV(TETRA_4), 3, 0, &si2),          "SI P3"))     return 1;
 
     /* FS1 at order 2 – covers all cells */
     if (check(cg_sol_ptset_write(fn, B, Z, "FS_p2_AllCells",
@@ -230,12 +227,10 @@ static int test_variable_order_pointlist(void)
                             CGNS_ENUMV(Unstructured), &Z),   "zone"))       return 1;
     if (check(cg_family_write(fn, B, "PtListFam", &F),       "family"))     return 1;
 
-    if (check(cg_solution_interpolation_write(fn, B, F, "Tet_P2",
-              CGNS_ENUMV(TETRA_4), 2, 0,
-              CGNS_ENUMV(ParametricLagrange), &si1),          "SI P2"))     return 1;
-    if (check(cg_solution_interpolation_write(fn, B, F, "Tet_P3",
-              CGNS_ENUMV(TETRA_4), 3, 0,
-              CGNS_ENUMV(ParametricLagrange), &si2),          "SI P3"))     return 1;
+    if (check(cgt_sol_lagrange_write(fn, B, F, "Tet_P2",
+              CGNS_ENUMV(TETRA_4), 2, 0, &si1),          "SI P2"))     return 1;
+    if (check(cgt_sol_lagrange_write(fn, B, F, "Tet_P3",
+              CGNS_ENUMV(TETRA_4), 3, 0, &si2),          "SI P3"))     return 1;
 
     /* FS1: odd cells at order 2 via PointList */
     if (check(cg_sol_ptset_write(fn, B, Z, "FS_Odd",

@@ -45,6 +45,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cgnslib.h"
+#include "ho_test_points.h"
 #include "cgns_io.h"
 
 #ifndef CGNS_ENUMV
@@ -124,8 +125,8 @@ static void test_variable_degree_read(void)
     REQUIRE(cg_open("cpex45_vardeg.cgns", CG_MODE_WRITE, &fn));
     write_hex_tet_zone(fn, &B, &Z, &F);
     /* Only the TETRA carries degree 3; no (HEXA_8, 3, 0) node exists. */
-    REQUIRE(cg_solution_interpolation_write(fn, B, F, "TetP3", CGNS_ENUMV(TETRA_4),
-                                            3, 0, CGNS_ENUMV(ParametricLagrange), &si));
+    REQUIRE(cgt_sol_lagrange_write(fn, B, F, "TetP3", CGNS_ENUMV(TETRA_4),
+                                            3, 0, &si));
     REQUIRE(cg_sol_ptset_write(fn, B, Z, "FS_Tet", CGNS_ENUMV(InterpolationPoints),
                                CGNS_ENUMV(PointList), 1, &tet_elem, &S));
     REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, S, 3, 0));
@@ -296,10 +297,8 @@ static void test_characteristic_length(void)
 
     REQUIRE(cg_open("cpex45_charlen.cgns", CG_MODE_WRITE, &fn));
     write_hex_tet_zone(fn, &B, &Z, &F);
-    REQUIRE(cg_solution_interpolation_write(fn, B, F, "HexL", CGNS_ENUMV(HEXA_8), 1, 0,
-                                            CGNS_ENUMV(ParametricLagrange), &si));
-    REQUIRE(cg_solution_interpolation_write(fn, B, F, "TetL", CGNS_ENUMV(TETRA_4), 1, 0,
-                                            CGNS_ENUMV(ParametricLagrange), &si));
+    REQUIRE(cgt_sol_lagrange_write(fn, B, F, "HexL", CGNS_ENUMV(HEXA_8), 1, 0, &si));
+    REQUIRE(cgt_sol_lagrange_write(fn, B, F, "TetL", CGNS_ENUMV(TETRA_4), 1, 0, &si));
     REQUIRE(cg_solution_interpolation_write(fn, B, F, "HexC", CGNS_ENUMV(HEXA_8), 2, 0,
                                             CGNS_ENUMV(CartesianMonomialsPascal), &si));
     REQUIRE(cg_solution_interpolation_write(fn, B, F, "TetC", CGNS_ENUMV(TETRA_4), 2, 0,
@@ -352,8 +351,8 @@ static void test_cellcenter_degrees(void)
 
     REQUIRE(cg_open("cpex45_cc.cgns", CG_MODE_WRITE, &fn));
     write_hex_tet_zone(fn, &B, &Z, &F);
-    REQUIRE(cg_solution_interpolation_write(fn, B, F, "TetP2", CGNS_ENUMV(TETRA_4),
-                                            2, 0, CGNS_ENUMV(ParametricLagrange), &si));
+    REQUIRE(cgt_sol_lagrange_write(fn, B, F, "TetP2", CGNS_ENUMV(TETRA_4),
+                                            2, 0, &si));
     REQUIRE(cg_sol_ptset_write(fn, B, Z, "FS_CC", CGNS_ENUMV(CellCenter),
                                CGNS_ENUMV(PointList), 1, &tet_elem, &S));
     REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, S, 2, 0));
@@ -398,10 +397,10 @@ static void test_stored_highorder_tag(void)
 
     REQUIRE(cg_open("cpex45_hotag.cgns", CG_MODE_WRITE, &fn));
     write_hex_tet_zone(fn, &B, &Z, &F);
-    REQUIRE(cg_solution_interpolation_write(fn, B, F, "TetP2", CGNS_ENUMV(TETRA_4),
-                                            2, 0, CGNS_ENUMV(ParametricLagrange), &si));
-    REQUIRE(cg_solution_interpolation_write(fn, B, F, "HexP1", CGNS_ENUMV(HEXA_8),
-                                            1, 0, CGNS_ENUMV(ParametricLagrange), &si));
+    REQUIRE(cgt_sol_lagrange_write(fn, B, F, "TetP2", CGNS_ENUMV(TETRA_4),
+                                            2, 0, &si));
+    REQUIRE(cgt_sol_lagrange_write(fn, B, F, "HexP1", CGNS_ENUMV(HEXA_8),
+                                            1, 0, &si));
     REQUIRE(cg_close(fn));
     /* What a pre-adoption writer stored: the high-order tag itself. */
     REQUIRE(cg_open("cpex45_hotag.cgns", CG_MODE_MODIFY, &fn));
@@ -429,8 +428,7 @@ static void test_stored_highorder_tag(void)
     REQUIRE(cg_open("cpex45_hotag.cgns", CG_MODE_MODIFY, &fn));
     CHECK(cg_solution_lagrange_interpolation_count(fn, 1, 1, CGNS_ENUMV(TETRA_10), 2, 0, &cnt)
           == CG_OK && cnt == 1, "count(TETRA_10,2,0) is 1 in modify mode");
-    CHECK(cg_solution_interpolation_write(fn, 1, 1, "TetP2", CGNS_ENUMV(TETRA_10), 2, 0,
-                                          CGNS_ENUMV(ParametricLagrange), &si) == CG_OK &&
+    CHECK(cgt_sol_lagrange_write(fn, 1, 1, "TetP2", CGNS_ENUMV(TETRA_10), 2, 0, &si) == CG_OK &&
           si == 1, "write of the same key replaces node 1");
     CHECK(cg_nsolution_interpolation_read(fn, 1, 1, &ns) == CG_OK && ns == 2,
           "replacement does not add a node");
@@ -440,10 +438,12 @@ static void test_stored_highorder_tag(void)
      * as the writer rejects the same key in CG_MODE_WRITE. */
     REQUIRE(cg_open("cpex45_hotag_dup.cgns", CG_MODE_WRITE, &fn));
     write_hex_tet_zone(fn, &B, &Z, &F);
-    REQUIRE(cg_solution_interpolation_write(fn, B, F, "TetA", CGNS_ENUMV(TETRA_4),
-                                            2, 0, CGNS_ENUMV(ParametricLagrange), &si));
+    REQUIRE(cgt_sol_lagrange_write(fn, B, F, "TetA", CGNS_ENUMV(TETRA_4),
+                                            2, 0, &si));
+    /* Modal, so it carries no point set whose count would no longer match
+     * once its degree is rewritten below. */
     REQUIRE(cg_solution_interpolation_write(fn, B, F, "TetB", CGNS_ENUMV(TETRA_4),
-                                            3, 0, CGNS_ENUMV(ParametricLagrange), &si));
+                                            3, 0, CGNS_ENUMV(ParametricMonomialsPascal), &si));
     CHECK(cg_solution_interpolation_write(fn, B, F, "TetC", CGNS_ENUMV(TETRA_10),
                                           2, 0, CGNS_ENUMV(ParametricLagrange), &si) != CG_OK,
           "writer rejects (TETRA_10,2,0) next to (TETRA_4,2,0)");
@@ -752,8 +752,7 @@ static void test_interp_key_rejected(void)
         int fn2;
         REQUIRE(cg_open("cpex45_badkey2.cgns", CG_MODE_WRITE, &fn2));
         write_polyhedral_zone(fn2, &B, &Z, &F);
-        REQUIRE(cg_solution_interpolation_write(fn2, B, F, "S", CGNS_ENUMV(HEXA_8), 1, 0,
-                                                CGNS_ENUMV(ParametricLagrange), &si));
+        REQUIRE(cgt_sol_lagrange_write(fn2, B, F, "S", CGNS_ENUMV(HEXA_8), 1, 0, &si));
         REQUIRE(cg_element_interpolation_write(fn2, B, F, "E", CGNS_ENUMV(QUAD_9), &en));
         REQUIRE(cg_close(fn2));
 

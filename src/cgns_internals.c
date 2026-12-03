@@ -2027,18 +2027,26 @@ void cgi_ho_report_unsizable(const cgns_sol *sol, const cgns_zone *zone,
                  "derived", sol->name, zone->family_name);
     }
     else {
-        const cgns_solutionInterpolation *odd = NULL;
+        const cgns_solutionInterpolation *odd = NULL, *nopts = NULL;
         for (n = 0; n < hofam->nsolutioninterpolation; n++) {
             const cgns_solutionInterpolation *c = &hofam->solutioninterpolations[n];
-            if (c->spatialDegree == sol->spatialDegree &&
-                c->temporalDegree == sol->temporalDegree &&
-                (c->interpolationName < CGNS_ENUMV(ParametricLagrange) ||
-                 c->interpolationName >= NofValidInterpolationTypes)) {
+            if (c->spatialDegree != sol->spatialDegree ||
+                c->temporalDegree != sol->temporalDegree) continue;
+            if (c->interpolationName < CGNS_ENUMV(ParametricLagrange) ||
+                c->interpolationName >= NofValidInterpolationTypes) {
                 odd = c;
                 break;
             }
+            if (c->interpolationName == CGNS_ENUMV(ParametricLagrange) &&
+                c->lagrangePts == NULL && nopts == NULL)
+                nopts = c;
         }
-        if (odd != NULL)
+        if (odd == NULL && nopts != NULL)
+            snprintf(msg, sizeof(msg), "FlowSolution '%s': ParametricLagrange "
+                     "SolutionInterpolation_t '%s' has no LagrangeControlPoints "
+                     "(required; they fix N_DOFs), so high-order field lengths "
+                     "cannot be derived", sol->name, nopts->name);
+        else if (odd != NULL)
             snprintf(msg, sizeof(msg), "FlowSolution '%s': SolutionInterpolation_t "
                      "'%s' has InterpolationType %s, whose degree-of-freedom count "
                      "this standard does not define, so high-order field lengths "
@@ -5661,12 +5669,16 @@ int cgi_read_solution_interpolation(cgns_solutionInterpolation *sltinterpolation
     }   /* loop through DataArray_t */
     if (nnod) CGNS_FREE(id);
 
- /* CPEX-0045: only ParametricLagrange stores LagrangeControlPoints.  Its absence
-  * there is legal and means the complete space of the declared degree on the
-  * standard lattice; what the array adds is the freedom to place the points
-  * elsewhere, and -- since the count is then whatever the array says -- to
-  * describe an incomplete (serendipity) space.  The DataArray_t loop above only
-  * sees arrays that are present, so the forbidden direction is checked here. */
+ /* CPEX-0045: LagrangeControlPoints is required on every ParametricLagrange
+  * node -- the count identifies the space and the coordinates place the
+  * points -- and forbidden on every other type.  The DataArray_t loop above
+  * only sees arrays that are present, so both directions are checked here. */
+    if (sltinterpolation->interpolationName == CGNS_ENUMV(ParametricLagrange) &&
+        sltinterpolation->lagrangePts == NULL) {
+        cgi_error("ParametricLagrange SolutionInterpolation_t '%s' has no "
+                  "LagrangeControlPoints, which are required", sltinterpolation->name);
+        return CG_ERROR;
+    }
     if (sltinterpolation->interpolationName != CGNS_ENUMV(ParametricLagrange) &&
         sltinterpolation->lagrangePts != NULL) {
         cgi_error("SolutionInterpolation_t '%s' has InterpolationType %s, which "
@@ -8714,8 +8726,14 @@ static int cgi_ho_ndofs(const cgns_family *family,
             *ndofs = (int)si->lagrangePts->dim_vals[1];
             return CG_OK;
         }
-        if (cg_npe_ho(basic, spatialDegree, &npe)) return CG_ERROR;
-        break;
+        /* CPEX-0045: LagrangeControlPoints is required on every
+         * ParametricLagrange node, and the count it carries is what
+         * identifies the space (complete or one of the admitted incomplete
+         * ones), so there is no default to fall back to.  cg_open rejects
+         * the node without it; this is reached only in a writing session
+         * between cg_solution_interpolation_write and the points write.
+         * cgi_ho_report_unsizable names the cause. */
+        return CG_NODE_NOT_FOUND;
 
     case CGNS_ENUMV(ParametricMonomialsPascal):
     case CGNS_ENUMV(CartesianMonomialsPascal):

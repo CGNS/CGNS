@@ -6,7 +6,8 @@
  * field offset of element e is e itself, so an offset computed in elements
  * rather than degrees of freedom would go unnoticed.  Here:
  *
- *   - a ParametricLagrange HEXA_8 solution at p = 2 (N_DOFs = 27) is written
+ *   - a ParametricLagrange HEXA_8 solution at p = 2 (N_DOFs = 27, the count
+ *     of its LagrangeControlPoints) is written
  *     with each rank selecting [e0*N_DOFs + 1, (e0+ne)*N_DOFs];
  *   - a CartesianMonomialsPascal solution at p = 1 carries a per-axis
  *     CharacteristicLength written with cgp_sol_characteristic_length_write_data;
@@ -23,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "pcgnslib.h"
+#include "ho_test_points.h"
 #include "mpi.h"
 
 #define CHECK_ERROR(fn_call, msg) \
@@ -173,9 +175,10 @@ int main(int argc, char *argv[])
     CHECK_ERROR(cg_family_write(fn, B, "HOFam", &fam), "family");
     CHECK_ERROR(cg_goto(fn, B, "Zone_t", Z, NULL), "goto zone");
     CHECK_ERROR(cg_famname_write("HOFam"), "famname");
-    CHECK_ERROR(cg_solution_interpolation_write(fn, B, fam, "HexLag",
-                    CGNS_ENUMV(HEXA_8), LAG_DEGREE, 0,
-                    CGNS_ENUMV(ParametricLagrange), &si), "Lagrange basis");
+    /* With its required LagrangeControlPoints (collective, like every node
+     * creation). */
+    CHECK_ERROR(cgt_sol_lagrange_write(fn, B, fam, "HexLag",
+                    CGNS_ENUMV(HEXA_8), LAG_DEGREE, 0, &si), "Lagrange basis");
     CHECK_ERROR(cg_solution_interpolation_write(fn, B, fam, "HexCart",
                     CGNS_ENUMV(HEXA_8), CART_DEGREE, 0,
                     CGNS_ENUMV(CartesianMonomialsPascal), &si), "Cartesian basis");

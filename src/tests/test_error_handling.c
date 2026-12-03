@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cgnslib.h"
+#include "ho_test_points.h"
 #include "cgns_io.h"
 
 /* Test 7.1: Invalid Element Types and Interpolation Types */
@@ -792,9 +793,8 @@ int test_interpolation_find(void)
     }
 
     /* Basic-tag entry (TETRA_4) and an exact high-order entry (HEXA_27). */
-    if (cg_solution_interpolation_write(cgfile, cgbase, cgfamily, "Tet_P2",
-                                        CGNS_ENUMV(TETRA_4), 2, 0,
-                                        CGNS_ENUMV(ParametricLagrange), &sn_tet) ||
+    if (cgt_sol_lagrange_write(cgfile, cgbase, cgfamily, "Tet_P2",
+                                        CGNS_ENUMV(TETRA_4), 2, 0, &sn_tet) ||
         cg_solution_interpolation_write(cgfile, cgbase, cgfamily, "Hex27_P2",
                                         CGNS_ENUMV(HEXA_27), 2, 0,
                                         CGNS_ENUMV(CartesianMonomialsPascal), &sn_hex))
