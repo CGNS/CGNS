@@ -2120,6 +2120,21 @@ int cgi_read_sol(int in_link, double parent_id, int *nsols, cgns_sol **sol,
             cgi_error("FlowSolution: InterpolationPoints solution requires an InterpolationDegrees child node");
             goto error_free_id;
         }
+        /* The converse, matching cg_sol_interpolation_degree_write():
+         * InterpolationDegrees is valid only with GridLocation
+         * InterpolationPoints, or CellCenter with a point set (the earlier
+         * drafts' variable-degree layout).  Anything else would be sized as a
+         * high-order block that cg_sol_interpolation_degree_read refuses. */
+        if (sol[0][s].spatialDegree >= 0 &&
+            sol[0][s].location != CGNS_ENUMV(InterpolationPoints) &&
+            !(sol[0][s].location == CGNS_ENUMV(CellCenter) &&
+              sol[0][s].ptset != NULL)) {
+            cgi_error("FlowSolution '%s': InterpolationDegrees requires "
+                      "GridLocation InterpolationPoints, or CellCenter with a "
+                      "point set; got %s", sol[0][s].name,
+                      cg_GridLocationName(sol[0][s].location));
+            goto error_free_id;
+        }
 
      /* Determine data size.  The interpolation clause of DataSize() keys on
       * InterpolationDegrees, not on GridLocation (cgi_sol_has_ho_basis). */
