@@ -40,6 +40,11 @@
  *     ControlPointDistribution accepted; InterpolationMetadata on an ordinary
  *     solution is user data; InterpolationDegrees on a Vertex solution is
  *     rejected on read.
+ * 15. LagrangeControlPoints is required on ParametricLagrange (field write
+ *     refused naming the cause, file rejected on open); the Lagrange spaces a
+ *     point count may identify -- complete, or the admitted serendipity spaces
+ *     (QUAD 4p, HEXA 12p-4 and (p+1)^3-(p-1)^3, PENTA 15 and PYRA 13 at p=2)
+ *     -- on the solution side (write and read) and as mesh tags.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -871,6 +876,166 @@ static void test_api_review(void)
           "InterpolationDegrees on a Vertex FlowSolution_t rejected on read");
 }
 
+
+/* 15. Required control points and admitted Lagrange spaces. */
+static void test_lagrange_spaces(void)
+{
+    int fn, B, Z, F, S, Sp, si, sq, st, en, Fld, cgio, dd, k;
+    cgsize_t hex_elem = 1, dv[3];
+    double d[64] = {0}, root, id;
+    /* One node per (type, p) per family, so the two HEXA spaces at the same
+     * degree go to different families (f = 1 or 2). */
+    struct { CGNS_ENUMT(ElementType_t) et; int p, n, f; const char *name; } ok[] = {
+        {CGNS_ENUMV(QUAD_4),  2,  8, 1, "Q8"},  {CGNS_ENUMV(QUAD_4),  4, 16, 1, "Q16s"},
+        {CGNS_ENUMV(HEXA_8),  2, 26, 2, "H26"}, {CGNS_ENUMV(HEXA_8),  3, 32, 1, "H32"},
+        {CGNS_ENUMV(HEXA_8),  3, 56, 2, "H56"}, {CGNS_ENUMV(HEXA_8),  4, 44, 1, "H44"},
+        {CGNS_ENUMV(HEXA_8),  4, 98, 2, "H98"}, {CGNS_ENUMV(PENTA_6), 2, 15, 1, "P15"},
+        {CGNS_ENUMV(PYRA_5),  2, 13, 1, "Y13"}};
+    int F2;
+    struct { CGNS_ENUMT(ElementType_t) et; int p, n; const char *name; } bad[] = {
+        {CGNS_ENUMV(QUAD_4),  2,  7, "Q7"},  {CGNS_ENUMV(TETRA_4), 3, 16, "T16"},
+        {CGNS_ENUMV(PENTA_6), 3, 24, "P24"}, {CGNS_ENUMV(PYRA_5),  3, 21, "Y21"},
+        {CGNS_ENUMV(TRI_3),   3,  9, "T9"}};
+    CGNS_ENUMT(ElementType_t) mesh_ok[] = {
+        CGNS_ENUMV(QUAD_8), CGNS_ENUMV(QUAD_12), CGNS_ENUMV(QUAD_P4_16),
+        CGNS_ENUMV(HEXA_20), CGNS_ENUMV(HEXA_32), CGNS_ENUMV(HEXA_44),
+        CGNS_ENUMV(HEXA_56), CGNS_ENUMV(HEXA_98), CGNS_ENUMV(PENTA_15),
+        CGNS_ENUMV(PYRA_13), CGNS_ENUMV(TRI_10), CGNS_ENUMV(PYRA_30)};
+    CGNS_ENUMT(ElementType_t) mesh_bad[] = {
+        CGNS_ENUMV(TRI_9), CGNS_ENUMV(TRI_12), CGNS_ENUMV(TETRA_16),
+        CGNS_ENUMV(TETRA_22), CGNS_ENUMV(TETRA_34), CGNS_ENUMV(PENTA_24),
+        CGNS_ENUMV(PENTA_33), CGNS_ENUMV(PENTA_38), CGNS_ENUMV(PENTA_66),
+        CGNS_ENUMV(PYRA_21), CGNS_ENUMV(PYRA_29), CGNS_ENUMV(PYRA_P4_29),
+        CGNS_ENUMV(PYRA_50)};
+    int tri9[1] = {(int)CGNS_ENUMV(TRI_9)};
+
+    /* ---- A: required LagrangeControlPoints */
+    REQUIRE(cg_open("cpex45_nopts.cgns", CG_MODE_WRITE, &fn));
+    write_hex_tet_zone(fn, &B, &Z, &F);
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "HexL", CGNS_ENUMV(HEXA_8), 1, 0,
+                                            CGNS_ENUMV(ParametricLagrange), &si));
+    REQUIRE(cg_sol_ptset_write(fn, B, Z, "FS_Hex", CGNS_ENUMV(InterpolationPoints),
+                               CGNS_ENUMV(PointList), 1, &hex_elem, &S));
+    REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, S, 1, 0));
+    CHECK(cg_field_write(fn, B, Z, S, CGNS_ENUMV(RealDouble), "Density", d, &Fld) != CG_OK,
+          "field write refused while the ParametricLagrange node has no points");
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_nopts.cgns", CG_MODE_READ, &fn) != CG_OK &&
+          strstr(cg_get_error(), "HexL") != NULL &&
+          strstr(cg_get_error(), "LagrangeControlPoints") != NULL,
+          "ParametricLagrange node without LagrangeControlPoints rejected on open");
+
+    /* ---- B: solution side */
+    REQUIRE(cg_open("cpex45_spaces.cgns", CG_MODE_WRITE, &fn));
+    write_hex_tet_zone(fn, &B, &Z, &F);
+    REQUIRE(cg_family_write(fn, B, "Fam2", &F2));
+    for (k = 0; k < (int)(sizeof(ok) / sizeof(ok[0])); k++) {
+        int f = ok[k].f == 1 ? F : F2;
+        REQUIRE(cg_solution_interpolation_write(fn, B, f, ok[k].name, ok[k].et, ok[k].p, 0,
+                                                CGNS_ENUMV(ParametricLagrange), &sq));
+        CHECK(cgt_sol_lagrange_points(fn, B, f, sq, ok[k].et, ok[k].p, 0, ok[k].n) == CG_OK,
+              ok[k].name);
+    }
+    {
+        /* Refused counts, in a scratch file: each node is left without
+         * points, so that file is never reopened. */
+        int fs, Bs, Zs, Fs;
+        REQUIRE(cg_open("cpex45_badcounts.cgns", CG_MODE_WRITE, &fs));
+        write_hex_tet_zone(fs, &Bs, &Zs, &Fs);
+        for (k = 0; k < (int)(sizeof(bad) / sizeof(bad[0])); k++) {
+            REQUIRE(cg_solution_interpolation_write(fs, Bs, Fs, bad[k].name, bad[k].et,
+                        bad[k].p, 0, CGNS_ENUMV(ParametricLagrange), &sq));
+            CHECK(cgt_sol_lagrange_points(fs, Bs, Fs, sq, bad[k].et, bad[k].p, 0,
+                                          bad[k].n) != CG_OK, bad[k].name);
+        }
+        cg_close(fs);
+    }
+    /* HEXA edge serendipity at p=2 also sizes the field: 20 DOFs per hexa. */
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "H20", CGNS_ENUMV(HEXA_8), 2, 0,
+                                            CGNS_ENUMV(ParametricLagrange), &st));
+    REQUIRE(cgt_sol_lagrange_points(fn, B, F, st, CGNS_ENUMV(HEXA_8), 2, 0, 20));
+    REQUIRE(cg_sol_ptset_write(fn, B, Z, "FS_H20", CGNS_ENUMV(InterpolationPoints),
+                               CGNS_ENUMV(PointList), 1, &hex_elem, &Sp));
+    REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, Sp, 2, 0));
+    REQUIRE(cg_field_write(fn, B, Z, Sp, CGNS_ENUMV(RealDouble), "Density", d, &Fld));
+    REQUIRE(cg_close(fn));
+
+    REQUIRE(cg_open("cpex45_spaces.cgns", CG_MODE_READ, &fn));
+    CHECK(cg_sol_size(fn, 1, 1, Sp, &dd, dv) == CG_OK && dv[0] == 20,
+          "HEXA edge serendipity at p=2 sizes the field to 20");
+    cg_close(fn);
+
+    /* Reader: a non-admitted count built below the library (TETRA p=3, 16). */
+    REQUIRE(cg_open("cpex45_spaces.cgns", CG_MODE_MODIFY, &fn));
+    REQUIRE(cg_solution_interpolation_write(fn, 1, 1, "T20", CGNS_ENUMV(TETRA_4), 3, 0,
+                                            CGNS_ENUMV(ParametricLagrange), &st));
+    REQUIRE(cgt_sol_lagrange_points(fn, 1, 1, st, CGNS_ENUMV(TETRA_4), 3, 0, 0));
+    REQUIRE(cg_close(fn));
+    REQUIRE(cg_open("cpex45_spaces.cgns", CG_MODE_MODIFY, &fn));
+    REQUIRE(cg_get_cgio(fn, &cgio));
+    REQUIRE(cg_root_id(fn, &root));
+    {
+        cgsize_t dims[2] = {3, 16};
+        double pts[48] = {0};
+        if (cgio_get_node_id(cgio, root, "/Base/Fam/T20/LagrangeControlPoints", &id) ||
+            cgio_set_dimensions(cgio, id, "R8", 2, dims) ||
+            cgio_write_all_data(cgio, id, pts)) {
+            fprintf(stderr, "rewrite LagrangeControlPoints failed\n");
+            exit(1);
+        }
+    }
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_spaces.cgns", CG_MODE_READ, &fn) != CG_OK &&
+          strstr(cg_get_error(), "T20") != NULL,
+          "TETRA p=3 with 16 points rejected on read");
+
+    /* ---- cgnscheck fixture: incomplete sets carrying a named distribution.
+     * cgnscheck must report the comparison as not performed, never as a
+     * mismatch (CTest cgnscheck_cpex45_serendip_*). */
+    REQUIRE(cg_open("cpex45_serendip_dist.cgns", CG_MODE_WRITE, &fn));
+    write_hex_tet_zone(fn, &B, &Z, &F);
+    {
+        /* QUAD_8 nodes, vertices first. */
+        double qu[8] = {-1, 1, 1, -1, 0, 1, 0, -1};
+        double qv[8] = {-1, -1, 1, 1, -1, 0, 1, 0};
+        REQUIRE(cg_element_interpolation_write(fn, B, F, "Q8mesh", CGNS_ENUMV(QUAD_8), &en));
+        REQUIRE(cg_element_interpolation_points_write(fn, B, F, en, qu, qv, NULL));
+        REQUIRE(cg_element_interpolation_distribution_write(fn, B, F, en,
+                    CGNS_ENUMV(Equidistant)));
+        REQUIRE(cg_solution_interpolation_write(fn, B, F, "Q8sol", CGNS_ENUMV(QUAD_4), 2, 0,
+                                                CGNS_ENUMV(ParametricLagrange), &sq));
+        REQUIRE(cg_solution_interpolation_points_write(fn, B, F, sq, 8, qu, qv, NULL, NULL));
+        REQUIRE(cg_solution_interpolation_distribution_write(fn, B, F, sq,
+                    CGNS_ENUMV(Equidistant)));
+    }
+    REQUIRE(cg_close(fn));
+
+    /* ---- B: mesh side */
+    REQUIRE(cg_open("cpex45_meshtags.cgns", CG_MODE_WRITE, &fn));
+    write_hex_tet_zone(fn, &B, &Z, &F);
+    for (k = 0; k < (int)(sizeof(mesh_ok) / sizeof(mesh_ok[0])); k++) {
+        char nm[33];
+        snprintf(nm, sizeof(nm), "ok%d", k);
+        CHECK(cg_element_interpolation_write(fn, B, F, nm, mesh_ok[k], &en) == CG_OK,
+              cg_ElementTypeName(mesh_ok[k]));
+    }
+    for (k = 0; k < (int)(sizeof(mesh_bad) / sizeof(mesh_bad[0])); k++) {
+        CHECK(cg_element_interpolation_write(fn, B, F, "bad", mesh_bad[k], &en) != CG_OK,
+              cg_ElementTypeName(mesh_bad[k]));
+    }
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_meshtags.cgns", CG_MODE_READ, &fn) == CG_OK,
+          "admitted incomplete mesh tags open");
+    cg_close(fn);
+    /* Reader: retag ok10 (TRI_10) as TRI_9 below the library. */
+    REQUIRE(cg_open("cpex45_meshtags.cgns", CG_MODE_MODIFY, &fn));
+    set_i4(fn, "/Base/Fam/ok10", 1, tri9);
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_meshtags.cgns", CG_MODE_READ, &fn) != CG_OK &&
+          strstr(cg_get_error(), "TRI_9") != NULL,
+          "ElementInterpolation_t keyed TRI_9 rejected on read");
+}
+
 int main(void)
 {
     if (cg_set_file_type(CG_FILE_HDF5)) { /* fall back to the default */ }
@@ -888,6 +1053,7 @@ int main(void)
     test_polygonal_cells();
     test_interp_key_rejected();
     test_api_review();
+    test_lagrange_spaces();
     if (nfail) {
         fprintf(stderr, "%d check(s) failed\n", nfail);
         return 1;

@@ -1932,6 +1932,50 @@ int cgi_sol_has_ho_basis(const cgns_sol *sol, const cgns_zone *zone)
     return 1;
 }
 
+/* CPEX-0045: the Lagrange spaces a point count may identify, for a basic
+ * element type at spatial degree p.  The complete space is always admitted;
+ * the only incomplete ones are
+ *   QUAD edge serendipity, p >= 2:  4p          (QUAD_8, QUAD_12, QUAD_P4_16)
+ *   HEXA edge serendipity, p >= 2:  12p - 4     (HEXA_20, HEXA_32, HEXA_44)
+ *   HEXA face serendipity, p >= 2:  (p+1)^3 - (p-1)^3   (HEXA_56, HEXA_98;
+ *                                   26 at p = 2 has no tag)
+ *   PENTA edge serendipity, p = 2:  15          (PENTA_15)
+ *   PYRA edge serendipity, p = 2:   13          (PYRA_13)
+ * At p = 1 every one of them coincides with the complete space.  Returns 1
+ * when n is admitted, 0 otherwise; sets no error. */
+int cgi_lagrange_count_admitted(CGNS_ENUMT(ElementType_t) basic, int p,
+                                cgsize_t n)
+{
+    long long P = p, complete;
+
+    if (p < 0 || p > CG_MAX_ORDER) return 0;
+    switch (basic) {
+    case CGNS_ENUMV(BAR_2):   complete = P + 1; break;
+    case CGNS_ENUMV(TRI_3):   complete = (P + 1) * (P + 2) / 2; break;
+    case CGNS_ENUMV(QUAD_4):  complete = (P + 1) * (P + 1); break;
+    case CGNS_ENUMV(TETRA_4): complete = (P + 1) * (P + 2) * (P + 3) / 6; break;
+    case CGNS_ENUMV(PYRA_5):  complete = (P + 1) * (P + 2) * (2 * P + 3) / 6; break;
+    case CGNS_ENUMV(PENTA_6): complete = (P + 1) * (P + 1) * (P + 2) / 2; break;
+    case CGNS_ENUMV(HEXA_8):  complete = (P + 1) * (P + 1) * (P + 1); break;
+    default: return 0;
+    }
+    if ((long long)n == complete) return 1;
+    if (p < 2) return 0;
+    switch (basic) {
+    case CGNS_ENUMV(QUAD_4):
+        return (long long)n == 4 * P;
+    case CGNS_ENUMV(HEXA_8):
+        return (long long)n == 12 * P - 4 ||
+               (long long)n == (P + 1) * (P + 1) * (P + 1) - (P - 1) * (P - 1) * (P - 1);
+    case CGNS_ENUMV(PENTA_6):
+        return p == 2 && n == 15;
+    case CGNS_ENUMV(PYRA_5):
+        return p == 2 && n == 13;
+    default:
+        return 0;
+    }
+}
+
 /* CPEX-0045: which element tags an interpolation node may be keyed by.
  *   - the BAR, TRI, QUAD, TETRA, PYRA, PENTA and HEXA families: any type;
  *   - NGON_n and NFACE_n (polygonal / polyhedral cells): a
@@ -1969,6 +2013,19 @@ int cgi_check_interp_key(CGNS_ENUMT(ElementType_t) et, int is_solution,
     case CGNS_ENUMV(PYRA_5):
     case CGNS_ENUMV(PENTA_6):
     case CGNS_ENUMV(HEXA_8):
+        /* Mesh side: an incomplete tag is allowed only when its node count
+         * is an admitted space at the tag's order (TRI_9, TETRA_16, ... have
+         * none).  The solution side keys by the basic tag, so the count is
+         * checked when its LagrangeControlPoints are written or read. */
+        if (!is_solution) {
+            int npe = 0, order = cgi_element_order(et);
+            if (cg_npe(et, &npe) != CG_OK) return CG_ERROR;
+            if (!cgi_lagrange_count_admitted(basic, order, npe)) {
+                cgi_error("%s: %s is an incomplete element with no defined "
+                          "interpolation space", who, cg_ElementTypeName(et));
+                return CG_ERROR;
+            }
+        }
         return CG_OK;
     case CGNS_ENUMV(NGON_n):
     case CGNS_ENUMV(NFACE_n):
@@ -5610,16 +5667,13 @@ int cgi_read_solution_interpolation(cgns_solutionInterpolation *sltinterpolation
                 cgi_error("Error: %s incorrectly dimensioned node 'LagrangeControlPoints'",temp_name);
                 goto err_free;
             }
-            /* CPEX-0045: three exactly-checkable extent conditions.  The last is
-             * an upper bound, not an equality: a serendipity space carries fewer
-             * points than the complete space of the same degree (an
-             * edge-serendipity QUAD at p=2 has 4p = 8 against (p+1)^2 = 9), so
-             * requiring equality would reject conforming files.  A set larger
-             * than the complete space cannot be unisolvent for a degree-p space
-             * and is always wrong. */
+            /* CPEX-0045: three exactly-checkable extent conditions.  The last
+             * is that the spatial count identifies a space: the complete one or
+             * an admitted incomplete (serendipity) one, e.g. 4p = 8 for the
+             * edge-serendipity QUAD at p=2 against (p+1)^2 = 9. */
             {
                 int edim = 0, q = sltinterpolation->temporalDegree;
-                int want, complete = 0;
+                int want;
                 cgsize_t npts = sltinterpolation->lagrangePts->dim_vals[1];
 
                 if (cg_element_dimension(sltinterpolation->type, &edim)) goto err_free;
@@ -5639,15 +5693,16 @@ int cgi_read_solution_interpolation(cgns_solutionInterpolation *sltinterpolation
                               npts, q + 1);
                     goto err_free;
                 }
-                if (cg_solution_lagrange_interpolation_size(sltinterpolation->type,
-                        sltinterpolation->spatialDegree, 0, &complete) == CG_OK &&
-                    complete > 0 &&
-                    npts / (cgsize_t)(q + 1) > (cgsize_t)complete) {
+                /* The spatial count identifies the space: the complete one,
+                 * or an admitted incomplete one (cgi_lagrange_count_admitted). */
+                if (!cgi_lagrange_count_admitted(sltinterpolation->type,
+                        sltinterpolation->spatialDegree, npts / (cgsize_t)(q + 1))) {
                     cgi_error("Error: LagrangeControlPoints of '%s' has %"PRIdCGSIZE
-                              " spatial points, more than the %d of the complete "
-                              "space at degree %d; such a set cannot be unisolvent",
+                              " spatial points, which is neither the complete nor "
+                              "an admitted incomplete %s space at degree %d",
                               sltinterpolation->name, npts / (cgsize_t)(q + 1),
-                              complete, sltinterpolation->spatialDegree);
+                              cg_ElementTypeName(sltinterpolation->type),
+                              sltinterpolation->spatialDegree);
                     goto err_free;
                 }
             }

@@ -1489,6 +1489,8 @@ int cgi_ho_zone_ncells(const cgns_zone *zone, int cell_dim, cgsize_t *ncells);
  * DataSize() keys on this, not on GridLocation. */
 int cgi_sol_has_ho_basis(const cgns_sol *sol, const cgns_zone *zone);
 int cgi_check_charlen_field(const cgns_sol *sol, const char *fieldname);
+int cgi_lagrange_count_admitted(CGNS_ENUMT(ElementType_t) basic, int p,
+                                cgsize_t n);
 int cgi_charlen_block_nelem(const cgns_sol *sol, const cgns_zone *zone,
                             int cell_dim, cgsize_t *nelem);
 int cgi_check_interp_key(CGNS_ENUMT(ElementType_t) et, int is_solution,

@@ -19226,11 +19226,10 @@ int cg_solution_interpolation_points_write(int fn, int bn, int fam, int sn ,
          return CG_ERROR;
     }
 
-    /* The three extent conditions a conforming reader checks, applied here so a
-     * malformed array is never written.  The last is an upper bound, not an
-     * equality: an incomplete (serendipity) space carries fewer points than the
-     * complete space of the same degree, and requiring equality would make those
-     * spaces -- which this standard supports -- unwritable. */
+    /* The extent conditions a conforming reader checks, applied here so a
+     * malformed array is never written.  The spatial count npts/(q+1) must
+     * identify a space: the complete one, or one of the admitted incomplete
+     * (serendipity) ones (cgi_lagrange_count_admitted). */
     if ( cg_solution_lagrange_interpolation_size(sinterp->type,os,ot,&nnodes)) {
          return CG_ERROR;
     }
@@ -19239,10 +19238,11 @@ int cg_solution_interpolation_points_write(int fn, int bn, int fam, int sn ,
                   "for SolutionInterpolation_t '%s'", npts, ot + 1, sinterp->name);
         return CG_ERROR;
     }
-    if (npts > nnodes) {
-        cgi_error("npts = %d exceeds the %d control points of the complete space "
-                  "at degree %d for SolutionInterpolation_t '%s'; such a set "
-                  "cannot be unisolvent", npts, nnodes, os, sinterp->name);
+    if (!cgi_lagrange_count_admitted(sinterp->type, os, npts / (ot + 1))) {
+        cgi_error("SolutionInterpolation_t '%s': %d spatial points is neither the "
+                  "complete (%d) nor an admitted incomplete %s space at degree %d",
+                  sinterp->name, npts / (ot + 1), nnodes / (ot + 1),
+                  cg_ElementTypeName(sinterp->type), os);
         return CG_ERROR;
     }
     nnodes = npts;

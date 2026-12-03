@@ -625,6 +625,26 @@ if (CGNS_ENABLE_TESTS)
     list(APPEND DIST_NODE_TESTS cgnscheck_dist_${_n}_strict_passes)
   endforeach()
 
+  # An incomplete (serendipity) point set with a named distribution: the
+  # generated family is the complete lattice, so the comparison must be
+  # reported as not performed -- never as a mismatch, which -s would make an
+  # error.
+  set_tests_properties(test_cpex45_review PROPERTIES FIXTURES_SETUP CPEX45_REVIEW_FILES)
+  foreach(MODE default strict)
+    if (MODE STREQUAL "strict")
+      set(_args -s)
+    else()
+      set(_args)
+    endif()
+    add_test(NAME cgnscheck_cpex45_serendip_${MODE}
+             COMMAND cgnscheck ${_args} cpex45_serendip_dist.cgns)
+    set_tests_properties(cgnscheck_cpex45_serendip_${MODE} PROPERTIES
+      PASS_REGULAR_EXPRESSION "not performed"
+      FAIL_REGULAR_EXPRESSION "ERROR|do not match"
+      FIXTURES_REQUIRED CPEX45_REVIEW_FILES TIMEOUT 120)
+    list(APPEND DIST_NODE_TESTS cgnscheck_cpex45_serendip_${MODE})
+  endforeach()
+
   # The CPEX-0045 v4 worked example (sec:worked-example), as written by the
   # spec's own listing, must validate cleanly in both modes.
   set_tests_properties(test_worked_example PROPERTIES FIXTURES_SETUP WORKED_EXAMPLE_FILE)

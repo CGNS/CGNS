@@ -2486,6 +2486,18 @@ static void ho_check_distribution (const char *what, const char *nodename,
                  cg_ElementTypeName(btype));
         return;
     }
+    if (npt < np) {
+        /* An incomplete (serendipity) set: cg_open has already checked that
+         * its count is an admitted space.  The generated family is the
+         * complete lattice, so comparing the two would report a false
+         * mismatch; the comparison is not performed. */
+        warning (3, "%s \"%s\": %d control points form an incomplete space at "
+                    "degree %d; comparison against %s (complete lattice, %d nodes) "
+                    "not performed.", what, nodename, npt, p,
+                 cg_ControlPointDistributionName(dist), np);
+        free(gu); free(gv); free(gw);
+        return;
+    }
     if (np != npt) {
         /* A count that differs from the named family's is the same
          * name-versus-coordinates disagreement as a position mismatch, so it
@@ -7699,13 +7711,35 @@ static void check_family (int fam)
             if (dist_ierr == CG_OK) {
                 CGNS_ENUMT(ElementType_t) dbtype;
                 int dp, dnpe;
-                if (cg_element_basic_element_type(etype, &dbtype) == CG_OK) {
+                /* The admitted incomplete (serendipity) tags.  They are told
+                 * apart by tag, not by count: QUAD_P4_16 has the count of the
+                 * complete QUAD at degree 3, and inferring the degree from
+                 * the count would compare it against the wrong lattice. */
+                int incomplete =
+                    etype == CGNS_ENUMV(QUAD_8)  || etype == CGNS_ENUMV(QUAD_12) ||
+                    etype == CGNS_ENUMV(QUAD_P4_16) ||
+                    etype == CGNS_ENUMV(HEXA_20) || etype == CGNS_ENUMV(HEXA_32) ||
+                    etype == CGNS_ENUMV(HEXA_44) || etype == CGNS_ENUMV(HEXA_56) ||
+                    etype == CGNS_ENUMV(HEXA_98) ||
+                    etype == CGNS_ENUMV(PENTA_15) || etype == CGNS_ENUMV(PYRA_13);
+                if (incomplete)
+                    warning (3, "ElementInterpolation \"%s\": %s is an incomplete "
+                                "element; comparison against %s not performed.",
+                             name, cg_ElementTypeName(etype),
+                             cg_ControlPointDistributionName(edist));
+                else if (cg_element_basic_element_type(etype, &dbtype) == CG_OK) {
                     for (dp = 1; dp <= 4; dp++) {
                         if (cg_npe_ho(dbtype, dp, &dnpe) == CG_OK && dnpe == npt) break;
                     }
                     if (dp <= 4)
                         ho_check_distribution("ElementInterpolation", name, etype,
                                               edist, dp, npt, pu, pv, pw);
+                    else
+                        warning (3, "ElementInterpolation \"%s\": the degree of "
+                                    "%s could not be determined; comparison "
+                                    "against %s not performed.", name,
+                                 cg_ElementTypeName(etype),
+                                 cg_ControlPointDistributionName(edist));
                 }
             }
 
