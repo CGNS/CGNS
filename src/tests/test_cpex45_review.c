@@ -33,6 +33,12 @@
  * 13. Tags that cannot key an interpolation node: NGON_n/NFACE_n with any
  *     other InterpolationType, ElementInterpolation_t on NGON_n/NFACE_n, and
  *     MIXED/NODE anywhere -- on write, on read, and in the size helpers.
+ * 14. API review: points write refused for UserDefined; ranged
+ *     CharacteristicLength write before create leaves no empty container;
+ *     numElements checked against |E| on create and write; UserDefined
+ *     ControlPointDistribution accepted; InterpolationMetadata on an ordinary
+ *     solution is user data; InterpolationDegrees on a Vertex solution is
+ *     rejected on read.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -750,6 +756,102 @@ static void test_interp_key_rejected(void)
     }
 }
 
+
+/* 14. Final API review fixes. */
+static void test_api_review(void)
+{
+    int fn, B, Z, F, S, Sp, Sv, si, en, Fld, cgio;
+    cgsize_t tet_elem = 2;
+    double h1[1] = {1.0}, h2[2] = {1.0, 2.0}, vtx[12] = {0};
+    double pu[4] = {-1, 1, -1, -1}, pv[4] = {-1, -1, 1, -1}, pw[4] = {-1, -1, -1, 1};
+    double root, id;
+    CGNS_ENUMT(ControlPointDistribution_t) dist;
+
+    REQUIRE(cg_open("cpex45_api.cgns", CG_MODE_WRITE, &fn));
+    write_hex_tet_zone(fn, &B, &Z, &F);
+
+    /* 1: only ParametricLagrange carries LagrangeControlPoints. */
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "UD", CGNS_ENUMV(TETRA_4), 1, 0,
+                                            CGNS_ENUMV(InterpolationTypeUserDefined), &si));
+    CHECK(cg_solution_interpolation_points_write(fn, B, F, si, 4, pu, pv, pw, NULL) != CG_OK,
+          "LagrangeControlPoints refused for a UserDefined SolutionInterpolation_t");
+
+    /* 5: UserDefined distribution accepted, Null refused. */
+    REQUIRE(cg_element_interpolation_write(fn, B, F, "Tet4", CGNS_ENUMV(TETRA_4), &en));
+    REQUIRE(cg_element_interpolation_points_write(fn, B, F, en, pu, pv, pw));
+    CHECK(cg_element_interpolation_distribution_write(fn, B, F, en,
+              CGNS_ENUMV(ControlPointDistributionNull)) != CG_OK,
+          "ControlPointDistribution Null refused");
+    CHECK(cg_element_interpolation_distribution_write(fn, B, F, en,
+              CGNS_ENUMV(ControlPointDistributionUserDefined)) == CG_OK,
+          "ControlPointDistribution UserDefined accepted (e.g. Fekete points)");
+
+    /* 2 and 4: a whole-zone block over HEXA_8 + TETRA_4, |E| = 2, and a
+     * point-set block over the TETRA, |E| = 1. */
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "HexC", CGNS_ENUMV(HEXA_8), 0, 0,
+                                            CGNS_ENUMV(CartesianMonomialsPascal), &si));
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "TetC", CGNS_ENUMV(TETRA_4), 0, 0,
+                                            CGNS_ENUMV(CartesianMonomialsPascal), &si));
+    REQUIRE(cg_sol_write(fn, B, Z, "FS", CGNS_ENUMV(InterpolationPoints), &S));
+    REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, S, 0, 0));
+    CHECK(cg_sol_characteristic_length_partial_write(fn, B, Z, S, 1, 2, 1, 1, h1) != CG_OK &&
+          strstr(cg_get_error(), "cg_sol_characteristic_length_create") != NULL,
+          "ranged write before create names create");
+    CHECK(cg_sol_characteristic_length_create(fn, B, Z, S, 1, 3) != CG_OK,
+          "create with numElements 3 for a 2-cell block refused");
+    CHECK(cg_sol_characteristic_length_write(fn, B, Z, S, 1, 1, h1) != CG_OK,
+          "write with numElements 1 for a 2-cell block refused");
+    REQUIRE(cg_sol_ptset_write(fn, B, Z, "FS_Tet", CGNS_ENUMV(InterpolationPoints),
+                               CGNS_ENUMV(PointList), 1, &tet_elem, &Sp));
+    REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, Sp, 0, 0));
+    CHECK(cg_sol_characteristic_length_write(fn, B, Z, Sp, 1, 2, h2) != CG_OK,
+          "write with numElements 2 for a 1-element point set refused");
+    CHECK(cg_sol_characteristic_length_write(fn, B, Z, Sp, 1, 1, h1) == CG_OK,
+          "write with numElements 1 for a 1-element point set accepted");
+
+    /* 6: on an ordinary solution, a UserDefinedData_t named
+     * InterpolationMetadata is just user data. */
+    REQUIRE(cg_sol_write(fn, B, Z, "FS_Vertex", CGNS_ENUMV(Vertex), &Sv));
+    REQUIRE(cg_field_write(fn, B, Z, Sv, CGNS_ENUMV(RealDouble), "Pressure", vtx, &Fld));
+    REQUIRE(cg_goto(fn, B, "Zone_t", Z, "FlowSolution_t", Sv, NULL));
+    REQUIRE(cg_user_data_write("InterpolationMetadata"));
+    REQUIRE(cg_goto(fn, B, "Zone_t", Z, "FlowSolution_t", Sv,
+                    "UserDefinedData_t", 1, NULL));
+    {
+        cgsize_t d = 1;
+        REQUIRE(cg_array_write("Anything", CGNS_ENUMV(RealDouble), 1, &d, h1));
+    }
+    REQUIRE(cg_close(fn));
+
+    /* 2 (continued): the refused ranged write left no empty container, and
+     * the whole file opens. */
+    CHECK(cg_open("cpex45_api.cgns", CG_MODE_READ, &fn) == CG_OK,
+          "file opens: no empty InterpolationMetadata, ordinary user data accepted");
+    CHECK(cg_element_interpolation_distribution_read(fn, 1, 1, 1, &dist) == CG_OK &&
+          dist == CGNS_ENUMV(ControlPointDistributionUserDefined),
+          "UserDefined distribution read back");
+    cg_close(fn);
+
+    /* 7: InterpolationDegrees on a Vertex solution, built below the library. */
+    REQUIRE(cg_open("cpex45_api.cgns", CG_MODE_MODIFY, &fn));
+    REQUIRE(cg_get_cgio(fn, &cgio));
+    REQUIRE(cg_root_id(fn, &root));
+    {
+        const char *vtxname = "Vertex";
+        cgsize_t len = (cgsize_t)strlen(vtxname);
+        if (cgio_get_node_id(cgio, root, "/Base/Zone/FS/GridLocation", &id) ||
+            cgio_set_dimensions(cgio, id, "C1", 1, &len) ||
+            cgio_write_all_data(cgio, id, vtxname)) {
+            fprintf(stderr, "rewrite GridLocation failed\n");
+            exit(1);
+        }
+    }
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_api.cgns", CG_MODE_READ, &fn) != CG_OK &&
+          strstr(cg_get_error(), "InterpolationDegrees") != NULL,
+          "InterpolationDegrees on a Vertex FlowSolution_t rejected on read");
+}
+
 int main(void)
 {
     if (cg_set_file_type(CG_FILE_HDF5)) { /* fall back to the default */ }
@@ -766,6 +868,7 @@ int main(void)
     test_subreg_interpolation_points();
     test_polygonal_cells();
     test_interp_key_rejected();
+    test_api_review();
     if (nfail) {
         fprintf(stderr, "%d check(s) failed\n", nfail);
         return 1;
