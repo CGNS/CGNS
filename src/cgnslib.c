@@ -19630,9 +19630,12 @@ int cg_solution_monomial_size(CGNS_ENUMT(ElementType_t) t, int os, int ot, int *
  *  Lagrange Control-Point Distribution I/O (CPEX-0045 §3.1.2)            *
 \* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+/* Null is refused (it names no distribution).  UserDefined is accepted: the
+ * standard records a set it does not name -- Fekete points, for one -- that
+ * way, with the coordinates in LagrangeControlPoints. */
 static int cgi_validate_distribution(CGNS_ENUMT(ControlPointDistribution_t) dist)
 {
-    if (dist <= CGNS_ENUMV(ControlPointDistributionUserDefined) ||
+    if (dist <= CGNS_ENUMV(ControlPointDistributionNull) ||
         dist >= NofValidControlPointDistributions) {
         cgi_error("Invalid ControlPointDistribution value %d", (int)dist);
         return CG_ERROR;
