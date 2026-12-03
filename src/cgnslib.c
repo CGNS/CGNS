@@ -9095,7 +9095,13 @@ int cgi_charlen_node_id(cgns_sol *sol, double *id_out)
     char_33 nname;
 
     if (sol == 0 || id_out == 0) return CG_ERROR;
-    if (cgi_interp_metadata_node(sol, 0, &container_id)) return CG_ERROR;
+    n = cgi_interp_metadata_node(sol, 0, &container_id);
+    if (n == CG_NODE_NOT_FOUND) {
+        cgi_error("CharacteristicLength array not found; call "
+                  "cg_sol_characteristic_length_create() first");
+        return CG_ERROR;
+    }
+    if (n != CG_OK) return CG_ERROR;
     if (cgi_get_nodes(container_id, "DataArray_t", &nnodes, &ids)) return CG_ERROR;
     for (n = 0; n < nnodes; n++) {
         if (cgio_get_name(cg->cgio, ids[n], nname)) {
@@ -9554,10 +9560,22 @@ int cg_sol_characteristic_length_partial_write(int fn, int B, int Z, int S,
         }
     }
 
-    if (cgi_interp_metadata_node(sol, 1, &container_id)) return CG_ERROR;
+    /* Look the container up without creating it: an empty
+     * InterpolationMetadata left behind by a call made before create would
+     * make the file unopenable (the reader requires CharacteristicLength in
+     * it). */
+    {
+        int ier = cgi_interp_metadata_node(sol, 0, &container_id);
+        if (ier == CG_NODE_NOT_FOUND) {
+            cgi_error("CharacteristicLength: the array does not exist yet; call "
+                      "cg_sol_characteristic_length_create() first");
+            return CG_ERROR;
+        }
+        if (ier != CG_OK) return CG_ERROR;
+    }
 
-    /* Find an existing array, or create one at the full extent.  Rank selects
-     * the encoding exactly as it does for the whole-array writer. */
+    /* Find the existing array.  Rank selects the encoding exactly as it does
+     * for the whole-array writer. */
     if (cgi_get_nodes(container_id, "DataArray_t", &nnodes, &ids))
         return CG_ERROR;
     for (n = 0; n < nnodes; n++) {

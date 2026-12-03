@@ -2018,20 +2018,24 @@ int cgp_sol_characteristic_length_write_data(int fn, int B, int Z, int S,
 
     /* Same checks as the serial ranged writer: the range must lie inside the
      * array cg_sol_characteristic_length_create declared, with the same
-     * encoding, and every supplied factor must be strictly positive. */
+     * encoding, and every supplied factor must be strictly positive.  The
+     * encoding is checked on every rank, including one passing h_e = NULL:
+     * nscale selects the rank of the dataspace each process passes to the
+     * collective write, so a mismatch there would not be caught later. */
+    int adim;
+    cgsize_t have[CGIO_MAX_DIMENSIONS];
+    if (cgio_get_dimensions(cg->cgio, node_id, &adim, have)) {
+        cg_io_error("cgio_get_dimensions");
+        return CG_ERROR;
+    }
+    if ((nscale == 1 && adim != 1) ||
+        (nscale != 1 && (adim != 2 || have[0] != nscale))) {
+        cgi_error("CharacteristicLength: nscale %d does not match the "
+                  "array created for FlowSolution_t '%s'", nscale, sol->name);
+        return CG_ERROR;
+    }
     if (h_e != NULL) {
-        int adim;
-        cgsize_t have[CGIO_MAX_DIMENSIONS], i, cnt;
-        if (cgio_get_dimensions(cg->cgio, node_id, &adim, have)) {
-            cg_io_error("cgio_get_dimensions");
-            return CG_ERROR;
-        }
-        if ((nscale == 1 && adim != 1) ||
-            (nscale != 1 && (adim != 2 || have[0] != nscale))) {
-            cgi_error("CharacteristicLength: nscale %d does not match the "
-                      "array created for FlowSolution_t '%s'", nscale, sol->name);
-            return CG_ERROR;
-        }
+        cgsize_t i, cnt;
         if (rmax > have[adim-1]) {
             cgi_error("CharacteristicLength: range end %" PRIdCGSIZE " exceeds "
                       "the %" PRIdCGSIZE " elements the array covers",
