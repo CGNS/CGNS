@@ -19170,6 +19170,16 @@ int cg_solution_interpolation_points_write(int fn, int bn, int fam, int sn ,
                   "solution takes its points from the mesh node it resolves to.");
         return CG_ERROR;
     }
+    /* Null/UserDefined: the standard defines no nodal layout for them, and
+     * the reader rejects LagrangeControlPoints there, so refuse to write
+     * what cg_open would then refuse to read.  Only ParametricLagrange
+     * carries control points. */
+    if (sinterp->interpolationName != CGNS_ENUMV(ParametricLagrange)) {
+        cgi_error("LagrangeControlPoints cannot be written to SolutionInterpolation_t "
+                  "'%s' (InterpolationType %s); only ParametricLagrange carries them",
+                  sinterp->name, cg_InterpolationTypeName(sinterp->interpolationName));
+        return CG_ERROR;
+    }
 
     if ( cg_element_dimension(sinterp->type,&edim)) {
          return CG_ERROR;
