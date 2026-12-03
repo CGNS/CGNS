@@ -24,6 +24,8 @@
  * 10. CharacteristicLength directly under a FlowSolution_t that carries
  *     InterpolationDegrees is rejected on read and on field write; on an
  *     ordinary solution it stays an ordinary field.
+ * 11. ZoneSubRegion_t rejects GridLocation InterpolationPoints on write and
+ *     on read.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -468,6 +470,41 @@ static void test_charlen_under_flowsolution(void)
           "v3 CharacteristicLength under a high-order FlowSolution_t is rejected on open");
 }
 
+/* 11. ZoneSubRegion_t with InterpolationPoints. */
+static void test_subreg_interpolation_points(void)
+{
+    int fn, B, Z, F, R, cgio;
+    cgsize_t elem = 1;
+    double root, reg, id;
+    const char *loc = "InterpolationPoints";
+    cgsize_t len = (cgsize_t)strlen(loc);
+
+    REQUIRE(cg_open("cpex45_subreg.cgns", CG_MODE_WRITE, &fn));
+    write_hex_tet_zone(fn, &B, &Z, &F);
+    CHECK(cg_subreg_ptset_write(fn, B, Z, "SR_IP", 3, CGNS_ENUMV(InterpolationPoints),
+                                CGNS_ENUMV(PointList), 1, &elem, &R) != CG_OK,
+          "ZoneSubRegion_t with InterpolationPoints rejected on write");
+    REQUIRE(cg_subreg_ptset_write(fn, B, Z, "SR", 3, CGNS_ENUMV(Vertex),
+                                  CGNS_ENUMV(PointList), 1, &elem, &R));
+    REQUIRE(cg_close(fn));
+
+    REQUIRE(cg_open("cpex45_subreg.cgns", CG_MODE_MODIFY, &fn));
+    REQUIRE(cg_get_cgio(fn, &cgio));
+    REQUIRE(cg_root_id(fn, &root));
+    if (cgio_get_node_id(cgio, root, "/Base/Zone/SR", &reg) ||
+        cgio_create_node(cgio, reg, "GridLocation", &id) ||
+        cgio_set_label(cgio, id, "GridLocation_t") ||
+        cgio_set_dimensions(cgio, id, "C1", 1, &len) ||
+        cgio_write_all_data(cgio, id, loc)) {
+        fprintf(stderr, "inject GridLocation failed\n");
+        exit(1);
+    }
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_subreg.cgns", CG_MODE_READ, &fn) != CG_OK &&
+          strstr(cg_get_error(), "InterpolationPoints") != NULL,
+          "ZoneSubRegion_t with InterpolationPoints rejected on read");
+}
+
 int main(void)
 {
     if (cg_set_file_type(CG_FILE_HDF5)) { /* fall back to the default */ }
@@ -481,6 +518,7 @@ int main(void)
     test_cellcenter_degrees();
     test_stored_highorder_tag();
     test_charlen_under_flowsolution();
+    test_subreg_interpolation_points();
     if (nfail) {
         fprintf(stderr, "%d check(s) failed\n", nfail);
         return 1;

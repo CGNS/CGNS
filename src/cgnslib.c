@@ -10622,6 +10622,12 @@ int cg_subreg_ptset_write(int fn, int B, int Z, const char *regname,
     if (cg_index_dim(fn, B, Z, &index_dim)) return CG_ERROR;
     if (cgi_check_location(dimension+1,
             cg->base[B-1].zone[Z-1].type, location)) return CG_ERROR;
+    /* CPEX-0045: InterpolationPoints is valid only on FlowSolution_t */
+    if (location == CGNS_ENUMV(InterpolationPoints)) {
+        cgi_error("GridLocation InterpolationPoints is valid only under "
+                  "FlowSolution_t, not under ZoneSubRegion_t");
+        return CG_ERROR;
+    }
 
     subreg = cg_subreg_write(fn, B, Z, regname, dimension, S);
     if (subreg == NULL) return CG_ERROR;

@@ -5899,6 +5899,14 @@ int cgi_read_discrete(int in_link, double parent_id, int *ndiscrete,
      /* GridLocation_t */
         if (cgi_read_location(discrete[0][n].id, discrete[0][n].name,
             &discrete[0][n].location)) return CG_ERROR;
+        /* CPEX-0045: InterpolationPoints is valid only under FlowSolution_t.
+         * Named here; cgi_datasize() below would otherwise reject it as an
+         * internal error. */
+        if (discrete[0][n].location == CGNS_ENUMV(InterpolationPoints)) {
+            cgi_error("DiscreteData_t '%s': GridLocation InterpolationPoints "
+                      "is valid only under FlowSolution_t", discrete[0][n].name);
+            return CG_ERROR;
+        }
 
      /* Rind Planes */
         if (cgi_read_rind(discrete[0][n].id, &discrete[0][n].rind_planes))
@@ -7688,6 +7696,13 @@ int cgi_read_subregion(int in_link, double parent_id, int *nsubreg,
         /* GridLocation_t */
         if (cgi_read_location(reg[n].id, reg[n].name,
             &reg[n].location)) return CG_ERROR;
+        /* CPEX-0045: InterpolationPoints is valid only under FlowSolution_t;
+         * rejected as for DiscreteData_t (cgi_read_discrete). */
+        if (reg[n].location == CGNS_ENUMV(InterpolationPoints)) {
+            cgi_error("ZoneSubRegion_t '%s': GridLocation InterpolationPoints "
+                      "is valid only under FlowSolution_t", reg[n].name);
+            return CG_ERROR;
+        }
 
         /* FamilyName_t */ /* -- FAMILY TREE -- */
         if (cgi_read_family_name(linked, reg[n].id,
