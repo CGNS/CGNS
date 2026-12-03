@@ -1488,6 +1488,7 @@ int cgi_ho_zone_ncells(const cgns_zone *zone, int cell_dim, cgsize_t *ncells);
  * freedom: it carries InterpolationDegrees and the zone is not Structured.
  * DataSize() keys on this, not on GridLocation. */
 int cgi_sol_has_ho_basis(const cgns_sol *sol, const cgns_zone *zone);
+int cgi_check_charlen_field(const cgns_sol *sol, const char *fieldname);
 /* Name the cause when a high-order block's length cannot be derived (no
  * family binding, no family, an InterpolationType outside the standard, or
  * no matching triplet).  as_error != 0 reports through cgi_error. */

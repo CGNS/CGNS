@@ -1923,6 +1923,22 @@ int cgi_sol_has_ho_basis(const cgns_sol *sol, const cgns_zone *zone)
     return 1;
 }
 
+/* CPEX-0045 v4: CharacteristicLength is a child of the InterpolationMetadata
+ * UserDefinedData_t, never a DataArray_t directly under FlowSolution_t (the
+ * superseded v3 position).  Scoped to a FlowSolution_t carrying
+ * InterpolationDegrees: on an ordinary solution the name is an ordinary user
+ * field, which files predating CPEX-0045 may legitimately contain.  Used by
+ * both the reader and the field writers, so they reject the same layout. */
+int cgi_check_charlen_field(const cgns_sol *sol, const char *fieldname)
+{
+    if (sol == NULL || fieldname == NULL || sol->spatialDegree < 0) return CG_OK;
+    if (strcmp(fieldname, "CharacteristicLength") != 0) return CG_OK;
+    cgi_error("FlowSolution '%s': CharacteristicLength belongs in "
+              "InterpolationMetadata, not directly under a high-order "
+              "FlowSolution_t (superseded CPEX-0045 v3 layout)", sol->name);
+    return CG_ERROR;
+}
+
 /* Report why the field length of a high-order block cannot be derived.  The
  * standard requires a reader to name the cause -- no family binding, no such
  * family, or no SolutionInterpolation_t for the triplet -- and a node whose
@@ -2157,6 +2173,9 @@ int cgi_read_sol(int in_link, double parent_id, int *nsols, cgns_sol **sol,
 
                 if (cgi_read_array(&sol[0][s].field[z],"FlowSolution_t",
                     sol[0][s].id)) goto error_free_idf;
+
+                if (cgi_check_charlen_field(&sol[0][s], sol[0][s].field[z].name))
+                    goto error_free_idf;
 
              /* check data */
                 if (checksize) {

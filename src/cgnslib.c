@@ -10116,6 +10116,9 @@ int cg_field_write(int fn, int B, int Z, int S,
     sol = cgi_get_sol(cg, B, Z, S);
     if (sol == 0) return CG_ERROR;
 
+     /* before sizing, so the caller sees why rather than a size failure */
+    if (cgi_check_charlen_field(sol, fieldname)) return CG_ERROR;
+
      /* dimension is dependent on multidim or ptset */
     cgsize_t m_dimvals[CGIO_MAX_DIMENSIONS];
 
@@ -10294,6 +10297,10 @@ int cg_field_general_write(int fn, int B, int Z, int S, const char *fieldname,
      /* get memory address for solution */
     sol = cgi_get_sol(cg, B, Z, S);
     if (sol == 0) return CG_ERROR;
+
+     /* Covers cg_field_write, cg_field_partial_write and cgp_field_write,
+      * which all reach the file through here. */
+    if (cgi_check_charlen_field(sol, fieldname)) return CG_ERROR;
 
      /* File dimension is dependent on multidim or ptset, and on whether this is
       * a high-order solution.  cgi_sol_size() is the single place that decides

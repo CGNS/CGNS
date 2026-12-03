@@ -6359,8 +6359,12 @@ static void check_solution (int ns)
         /* CPEX-0045 v4: interpolation metadata belongs in the
          * InterpolationMetadata container, not among the solution fields.
          * A CharacteristicLength here is the superseded v3 layout, which
-         * puts a non-conforming array in the field list. */
-        if (strcmp (name, "CharacteristicLength") == 0) {
+         * puts a non-conforming array in the field list.  Scoped, as in the
+         * library, to a solution carrying InterpolationDegrees: on any other
+         * FlowSolution_t it is an ordinary user field.  cg_open() already
+         * rejects the high-order case, so this is reached only when the
+         * library's check is bypassed. */
+        if (has_interp_order && strcmp (name, "CharacteristicLength") == 0) {
             error("CharacteristicLength must be a child of the "
                   "InterpolationMetadata UserDefinedData_t node, not of "
                   "FlowSolution_t (CPEX-0045 v4 sec:cartesian-modal). This "

@@ -21,6 +21,9 @@
  *  9. A SolutionInterpolation_t stored with a high-order tag (pre-adoption
  *     drafts) is read as its basic tag; count/find/write all use the basic
  *     key, and a collision after normalisation is rejected on open.
+ * 10. CharacteristicLength directly under a FlowSolution_t that carries
+ *     InterpolationDegrees is rejected on read and on field write; on an
+ *     ordinary solution it stays an ordinary field.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -418,6 +421,53 @@ static void test_stored_highorder_tag(void)
           "(TETRA_4,2,0) and stored (TETRA_10,2,0) collide on open");
 }
 
+/* 10. CharacteristicLength directly under FlowSolution_t. */
+static void test_charlen_under_flowsolution(void)
+{
+    int fn, B, Z, F, S, Sv, Fld, si;
+    cgsize_t tet_elem = 2, r1 = 1;
+    double one = 1.0, vtx[12] = {0};
+
+    REQUIRE(cg_open("cpex45_charlen_v3.cgns", CG_MODE_WRITE, &fn));
+    write_hex_tet_zone(fn, &B, &Z, &F);
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "TetP0", CGNS_ENUMV(TETRA_4),
+                                            0, 0, CGNS_ENUMV(CartesianMonomialsPascal), &si));
+    REQUIRE(cg_sol_ptset_write(fn, B, Z, "FS_HO", CGNS_ENUMV(InterpolationPoints),
+                               CGNS_ENUMV(PointList), 1, &tet_elem, &S));
+    REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, S, 0, 0));
+    CHECK(cg_field_write(fn, B, Z, S, CGNS_ENUMV(RealDouble), "CharacteristicLength",
+                         &one, &Fld) != CG_OK &&
+          strstr(cg_get_error(), "InterpolationMetadata") != NULL,
+          "cg_field_write of CharacteristicLength on a high-order solution is rejected");
+    CHECK(cg_field_partial_write(fn, B, Z, S, CGNS_ENUMV(RealDouble), "CharacteristicLength",
+                                 &r1, &r1, &one, &Fld) != CG_OK &&
+          strstr(cg_get_error(), "InterpolationMetadata") != NULL,
+          "cg_field_partial_write of CharacteristicLength on a high-order solution is rejected");
+    REQUIRE(cg_field_write(fn, B, Z, S, CGNS_ENUMV(RealDouble), "Density", &one, &Fld));
+
+    /* An ordinary solution may hold a user field of that name. */
+    REQUIRE(cg_sol_write(fn, B, Z, "FS_Vertex", CGNS_ENUMV(Vertex), &Sv));
+    CHECK(cg_field_write(fn, B, Z, Sv, CGNS_ENUMV(RealDouble), "CharacteristicLength",
+                         vtx, &Fld) == CG_OK,
+          "CharacteristicLength is an ordinary field on a non-high-order solution");
+    REQUIRE(cg_close(fn));
+
+    CHECK(cg_open("cpex45_charlen_v3.cgns", CG_MODE_READ, &fn) == CG_OK,
+          "file with an ordinary CharacteristicLength field opens");
+    cg_close(fn);
+
+    /* The v3 layout, built below the library.  One factor per element at
+     * degree 0 is exactly the field length (N_DOFs = 1), so only the name
+     * rule can catch it. */
+    REQUIRE(cg_open("cpex45_charlen_v3.cgns", CG_MODE_MODIFY, &fn));
+    inject_array(fn, "/Base/Zone/FS_HO", "CharacteristicLength", 1);
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_charlen_v3.cgns", CG_MODE_READ, &fn) != CG_OK &&
+          strstr(cg_get_error(), "InterpolationMetadata") != NULL &&
+          strstr(cg_get_error(), "FS_HO") != NULL,
+          "v3 CharacteristicLength under a high-order FlowSolution_t is rejected on open");
+}
+
 int main(void)
 {
     if (cg_set_file_type(CG_FILE_HDF5)) { /* fall back to the default */ }
@@ -430,6 +480,7 @@ int main(void)
     test_representability();
     test_cellcenter_degrees();
     test_stored_highorder_tag();
+    test_charlen_under_flowsolution();
     if (nfail) {
         fprintf(stderr, "%d check(s) failed\n", nfail);
         return 1;
