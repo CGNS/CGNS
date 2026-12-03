@@ -41,6 +41,7 @@ set(C_PTESTS_LIST
         para_high_order
 	test_high_order_parallel
 	test_charlen_parallel
+	test_ho_parallel_dofs
 	test_base
 	test_unstructured
 	test_unstruc_quad
@@ -105,6 +106,7 @@ if (CGNS_ENABLE_TESTS)
       "para_high_order:4"
       "test_high_order_parallel:4"
       "test_charlen_parallel:4"
+      "test_ho_parallel_dofs:4"
   )
 
   # Build lookup table for custom processor counts
