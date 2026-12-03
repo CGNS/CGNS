@@ -18385,7 +18385,7 @@ int cg_element_lagrange_interpolation_size(CGNS_ENUMT(ElementType_t) t,
  * \param[in]  sn        SolutionInterpolation index (1-based)
  * \param[out] node_name Name of the SolutionInterpolation_t node. **MUST** be a buffer
  *                       of at least 33 bytes (char[33]) to store max 32 chars + null terminator.
- * \param[out] et        Element type for this interpolation
+ * \param[out] et        Basic (linear) element type for this interpolation
  * \param[out] os        Spatial interpolation degree
  * \param[out] ot        Temporal interpolation degree (0 if no temporal)
  * \param[out] it        Interpolation type (ParametricLagrange, ParametricMonomialsPascal, etc.)
@@ -18433,8 +18433,9 @@ int cg_solution_interpolation_read(int fn, int bn, int fam, int sn , char * node
     /* Get Name */
     snprintf(node_name, CG_MAX_NAME_LENGTH, "%s", es->name);
     
-    /* Get Element Type: the stored tag as written, not its basic type --
-     * a SolutionInterpolation_t may be keyed by a high-order tag directly. */
+    /* Get Element Type: always the basic (linear) tag.  The writer stores
+     * the basic tag, and cg_open() normalises a high-order tag found in a
+     * file written to an earlier draft, with a warning. */
     *et = es->type;
     
     /* Get Element Orders */
@@ -19274,14 +19275,17 @@ int cg_solution_interpolation_points_write(int fn, int bn, int fam, int sn ,
  * \param[in]  fn  CGNS file index number
  * \param[in]  bn  Base index number (1-based)
  * \param[in]  fam Family index number (1-based)
- * \param[in]  t   Element type to search for
+ * \param[in]  t   Element type to search for; a high-order tag is reduced
+ *                 to its basic type (QUAD_9 matches the QUAD_4 node)
  * \param[in]  os  Spatial interpolation degree
  * \param[in]  ot  Temporal interpolation degree (0 for purely spatial)
- * \param[out] cnt Count of matching interpolation nodes
+ * \param[out] cnt Count of matching interpolation nodes (0 or 1)
  * \return     CG_OK on success, CG_ERROR on failure
  *
  * \details
- * This function helps verify uniqueness of solution interpolation definitions.
+ * This function helps verify uniqueness of solution interpolation definitions:
+ * it uses the same (basic type, os, ot) key that
+ * cg_solution_interpolation_write() rejects as a duplicate.
  */
 int cg_solution_lagrange_interpolation_count(int fn, int bn, int fam, CGNS_ENUMT(ElementType_t) t, 
                                              int os, int ot, int *cnt)
@@ -19289,6 +19293,7 @@ int cg_solution_lagrange_interpolation_count(int fn, int bn, int fam, CGNS_ENUMT
     int n;
     cgns_family *family;
     cgns_solutionInterpolation *es;
+    CGNS_ENUMT(ElementType_t) basic;
     
     // Default
     *cnt = 0;
@@ -19300,6 +19305,10 @@ int cg_solution_lagrange_interpolation_count(int fn, int bn, int fam, CGNS_ENUMT
 
     family = cgi_get_family(cg, bn, fam);
     if (family==0) return CG_ERROR;
+
+    /* Nodes are keyed by the basic tag, so QUAD_9 counts the QUAD_4 node --
+     * the same key cg_solution_interpolation_write() checks for duplicates. */
+    if (cg_element_basic_element_type(t, &basic) != CG_OK) return CG_ERROR;
     
     if (!family->nsolutioninterpolation) return CG_OK;
     
@@ -19307,7 +19316,7 @@ int cg_solution_lagrange_interpolation_count(int fn, int bn, int fam, CGNS_ENUMT
     {
         es = &family->solutioninterpolations[n];
         
-        if (es->spatialDegree == os && es->temporalDegree == ot && es->type == t)
+        if (es->spatialDegree == os && es->temporalDegree == ot && es->type == basic)
         {
             *cnt = 1;
             return CG_OK;
@@ -19318,8 +19327,7 @@ int cg_solution_lagrange_interpolation_count(int fn, int bn, int fam, CGNS_ENUMT
 
 /**
  * \ingroup SolutionInterpolation
- * \brief Find a SolutionInterpolation_t node by element type and orders, with
- *        bidirectional fallback to the basic (linear) element type
+ * \brief Find a SolutionInterpolation_t node by element type and orders
  *
  * \param[in]  fn  CGNS file index number
  * \param[in]  bn  Base index number
@@ -19329,15 +19337,15 @@ int cg_solution_lagrange_interpolation_count(int fn, int bn, int fam, CGNS_ENUMT
  * \param[in]  ot  Temporal interpolation degree
  * \param[out] sn  1-based index of the matching SolutionInterpolation_t node
  * \param[out] it  InterpolationType of the matching node
- * \return     CG_OK if found, CG_NODE_NOT_FOUND if neither an exact nor a
- *             basic-element-type match exists, CG_ERROR on failure
+ * \return     CG_OK if found, CG_NODE_NOT_FOUND if no node matches the
+ *             basic element type of et, CG_ERROR on failure
  *
  * \details
- * CPEX-0045 (\ref sec:solution-interpolation) defines the solution
- * interpolation lookup as bidirectional with fallback: a query for
- * (TETRA_10, os, ot) first searches for an exact TETRA_10 match and, if
- * absent, falls back to the basic element tag TETRA_4. This lets a single
- * basis description cover every geometric order of the same element family.
+ * CPEX-0045 (\ref sec:solution-interpolation) keys SolutionInterpolation_t
+ * by the basic (linear) element tag: a query for (TETRA_10, os, ot) finds the
+ * (TETRA_4, os, ot) node.  The writer stores the basic tag and cg_open()
+ * normalises a high-order tag from an earlier draft, so one basis description
+ * covers every geometric order of the same element family.
  */
 int cg_solution_interpolation_find(int fn, int bn, int fam, CGNS_ENUMT(ElementType_t) et,
                                    int os, int ot, int *sn, CGNS_ENUMT(InterpolationType_t) *it)
@@ -19355,24 +19363,15 @@ int cg_solution_interpolation_find(int fn, int bn, int fam, CGNS_ENUMT(ElementTy
     family = cgi_get_family(cg, bn, fam);
     if (family==0) return CG_ERROR;
 
+    /* Stored tags are basic (the writer and cg_open() both normalise), so a
+     * single lookup by the basic tag of et covers every geometric order. */
+    if (cg_element_basic_element_type(et, &basic) != CG_OK) return CG_ERROR;
     for (n = 0 ; n < family->nsolutioninterpolation ; n++) {
         es = &family->solutioninterpolations[n];
-        if (es->type == et && es->spatialDegree == os && es->temporalDegree == ot) {
+        if (es->type == basic && es->spatialDegree == os && es->temporalDegree == ot) {
             *sn = n + 1;
             *it = es->interpolationName;
             return CG_OK;
-        }
-    }
-
-    if (cg_element_basic_element_type(et, &basic) != CG_OK) return CG_ERROR;
-    if (basic != et) {
-        for (n = 0 ; n < family->nsolutioninterpolation ; n++) {
-            es = &family->solutioninterpolations[n];
-            if (es->type == basic && es->spatialDegree == os && es->temporalDegree == ot) {
-                *sn = n + 1;
-                *it = es->interpolationName;
-                return CG_OK;
-            }
         }
     }
 

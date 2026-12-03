@@ -751,7 +751,6 @@ int cgi_read_family(cgns_family *family) /* ** FAMILY TREE ** */
     int n, linked, in_link = family->link ? 1 : family->in_link;
     double *id;
     char *boconame;
-    CGNS_ENUMT(ElementType_t) atype, btype;
 
      /* Family name */
     if (cgio_get_name(cg->cgio, family->id, family->name)) {
@@ -971,20 +970,26 @@ int cgi_read_family(cgns_family *family) /* ** FAMILY TREE ** */
             }
         }
         CGNS_FREE(id);
-        /* Check Uniqueness of the SolutionInterpolation_t nodes */
+        /* Check uniqueness of the (basic type, p, q) key, the same rule
+         * cg_solution_interpolation_write() enforces.  The reader has already
+         * normalised each stored tag to its basic type, so two nodes written
+         * as QUAD_4 and QUAD_9 at the same degrees collide here. */
         for (n=0; n<family->nsolutioninterpolation; n++) {
-            cg_element_basic_element_type(family->solutioninterpolations[n].type,&atype);
-            for (m=0; m<family->nsolutioninterpolation; m++) {
-              cg_element_basic_element_type(family->solutioninterpolations[m].type,&btype);
-              if (n != m) {
-                  if (atype == btype
-                   && family->solutioninterpolations[n].spatialDegree  == family->solutioninterpolations[m].spatialDegree
-                   && family->solutioninterpolations[n].temporalDegree == family->solutioninterpolations[m].temporalDegree
-                  ) {
-                      cgi_error("Only a single SolutionInterpolation_t node per triplet (Element_t,spatialDegree,temporalDegree) is allowed.");
-                      return CG_ERROR;
-                  }
-              }
+            const cgns_solutionInterpolation *a = &family->solutioninterpolations[n];
+            for (m=n+1; m<family->nsolutioninterpolation; m++) {
+                const cgns_solutionInterpolation *b = &family->solutioninterpolations[m];
+                if (a->type == b->type &&
+                    a->spatialDegree  == b->spatialDegree &&
+                    a->temporalDegree == b->temporalDegree) {
+                    cgi_error("SolutionInterpolation_t nodes '%s' and '%s' under "
+                              "Family_t '%s' both define (%s, %d, %d); only one "
+                              "SolutionInterpolation_t is allowed per (basic "
+                              "ElementType_t, SpatialDegree, TemporalDegree)",
+                              a->name, b->name, family->name,
+                              cg_ElementTypeName(a->type), a->spatialDegree,
+                              a->temporalDegree);
+                    return CG_ERROR;
+                }
             }
         }
         
@@ -5352,6 +5357,28 @@ int cgi_read_solution_interpolation(cgns_solutionInterpolation *sltinterpolation
                   (int)sltinterpolation->type, sltinterpolation->name);
         return CG_ERROR;
     }
+    /* CPEX-0045: the stored tag is the basic (linear) one, which is what
+     * cg_solution_interpolation_write() stores.  Files from pre-adoption
+     * drafts may carry a high-order tag (e.g. TETRA_10); normalise it so that
+     * every lookup and the (basic, p, q) uniqueness rule see the same key the
+     * writer uses, rather than refusing to open the file. */
+    {
+        CGNS_ENUMT(ElementType_t) basic;
+        if (cg_element_basic_element_type(sltinterpolation->type, &basic) != CG_OK) {
+            cgi_error("SolutionInterpolation_t node '%s': element type %s has "
+                      "no basic element type", sltinterpolation->name,
+                      cg_ElementTypeName(sltinterpolation->type));
+            return CG_ERROR;
+        }
+        if (basic != sltinterpolation->type) {
+            cgi_warning("SolutionInterpolation_t node '%s' stores element type "
+                        "%s; CPEX-0045 stores the basic type, read as %s",
+                        sltinterpolation->name,
+                        cg_ElementTypeName(sltinterpolation->type),
+                        cg_ElementTypeName(basic));
+            sltinterpolation->type = basic;
+        }
+    }
     /* Bound the degrees as they leave the file, mirroring the check
      * cg_solution_interpolation_write() applies as they enter it.  Both are
      * used below to size and divide: the extent check divides by
@@ -8535,25 +8562,13 @@ static int cgi_ho_ndofs(const cgns_family *family,
     if (family == NULL) return CG_NODE_NOT_FOUND;
     if (cg_element_basic_element_type(el_type, &basic)) return CG_ERROR;
 
-    /* Two-step lookup: exact stored tag, then the basic tag of the queried
-     * type.  Writers normalise, so the fallback is the operative path for any
-     * high-order tag. */
+    /* Stored tags are basic: the writer and the reader both normalise. */
     for (n = 0; n < family->nsolutioninterpolation; n++) {
         const cgns_solutionInterpolation *c = &family->solutioninterpolations[n];
         if (c->spatialDegree == spatialDegree &&
-            c->temporalDegree == temporalDegree && c->type == el_type) {
+            c->temporalDegree == temporalDegree && c->type == basic) {
             si = c;
             break;
-        }
-    }
-    if (si == NULL && basic != el_type) {
-        for (n = 0; n < family->nsolutioninterpolation; n++) {
-            const cgns_solutionInterpolation *c = &family->solutioninterpolations[n];
-            if (c->spatialDegree == spatialDegree &&
-                c->temporalDegree == temporalDegree && c->type == basic) {
-                si = c;
-                break;
-            }
         }
     }
     if (si == NULL) return CG_NODE_NOT_FOUND;

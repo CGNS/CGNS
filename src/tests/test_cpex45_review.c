@@ -18,6 +18,9 @@
  *  7. Degree-of-freedom representability is enforced on write.
  *  8. DataSize() keys on InterpolationDegrees: a CellCenter point-set block
  *     with degrees is sized by N_DOFs, not by its point count.
+ *  9. A SolutionInterpolation_t stored with a high-order tag (pre-adoption
+ *     drafts) is read as its basic tag; count/find/write all use the basic
+ *     key, and a collision after normalisation is rejected on open.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -328,6 +331,93 @@ static void test_cellcenter_degrees(void)
     cg_close(fn);
 }
 
+
+/* Overwrite the I4 payload of a node, below the library. */
+static void set_i4(int fn, const char *path, int n, const int *vals)
+{
+    int cgio;
+    double root, id;
+    cgsize_t dim = n;
+
+    REQUIRE(cg_get_cgio(fn, &cgio));
+    REQUIRE(cg_root_id(fn, &root));
+    if (cgio_get_node_id(cgio, root, path, &id) ||
+        cgio_set_dimensions(cgio, id, "I4", 1, &dim) ||
+        cgio_write_all_data(cgio, id, vals)) {
+        fprintf(stderr, "set_i4 %s failed\n", path);
+        exit(1);
+    }
+}
+
+/* 9. Stored high-order tag on a SolutionInterpolation_t. */
+static void test_stored_highorder_tag(void)
+{
+    int fn, B, Z, F, si, ns, os, ot, cnt, sn;
+    char name[33];
+    CGNS_ENUMT(ElementType_t) et;
+    CGNS_ENUMT(InterpolationType_t) it;
+    int tet10[3] = {(int)CGNS_ENUMV(TETRA_10), 2, 0};
+
+    REQUIRE(cg_open("cpex45_hotag.cgns", CG_MODE_WRITE, &fn));
+    write_hex_tet_zone(fn, &B, &Z, &F);
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "TetP2", CGNS_ENUMV(TETRA_4),
+                                            2, 0, CGNS_ENUMV(ParametricLagrange), &si));
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "HexP1", CGNS_ENUMV(HEXA_8),
+                                            1, 0, CGNS_ENUMV(ParametricLagrange), &si));
+    REQUIRE(cg_close(fn));
+    /* What a pre-adoption writer stored: the high-order tag itself. */
+    REQUIRE(cg_open("cpex45_hotag.cgns", CG_MODE_MODIFY, &fn));
+    set_i4(fn, "/Base/Fam/TetP2", 3, tet10);
+    REQUIRE(cg_close(fn));
+
+    REQUIRE(cg_open("cpex45_hotag.cgns", CG_MODE_READ, &fn));
+    CHECK(cg_solution_interpolation_read(fn, 1, 1, 1, name, &et, &os, &ot, &it) == CG_OK &&
+          et == CGNS_ENUMV(TETRA_4) && os == 2 && ot == 0,
+          "stored TETRA_10 tag is read back as TETRA_4");
+    CHECK(cg_solution_lagrange_interpolation_count(fn, 1, 1, CGNS_ENUMV(TETRA_10), 2, 0, &cnt)
+          == CG_OK && cnt == 1, "count(TETRA_10,2,0) finds the node");
+    CHECK(cg_solution_lagrange_interpolation_count(fn, 1, 1, CGNS_ENUMV(TETRA_4), 2, 0, &cnt)
+          == CG_OK && cnt == 1, "count(TETRA_4,2,0) finds the node");
+    CHECK(cg_solution_lagrange_interpolation_count(fn, 1, 1, CGNS_ENUMV(TETRA_10), 3, 0, &cnt)
+          == CG_OK && cnt == 0, "count at another degree is 0");
+    CHECK(cg_solution_interpolation_find(fn, 1, 1, CGNS_ENUMV(TETRA_10), 2, 0, &sn, &it)
+          == CG_OK && sn == 1, "find(TETRA_10,2,0) resolves the node");
+    CHECK(cg_solution_interpolation_find(fn, 1, 1, CGNS_ENUMV(TETRA_4), 2, 0, &sn, &it)
+          == CG_OK && sn == 1, "find(TETRA_4,2,0) resolves the node");
+    cg_close(fn);
+
+    /* count normalises before comparing, so it agrees with the writer's
+     * duplicate rule: a count of 1 means a write of the same key replaces. */
+    REQUIRE(cg_open("cpex45_hotag.cgns", CG_MODE_MODIFY, &fn));
+    CHECK(cg_solution_lagrange_interpolation_count(fn, 1, 1, CGNS_ENUMV(TETRA_10), 2, 0, &cnt)
+          == CG_OK && cnt == 1, "count(TETRA_10,2,0) is 1 in modify mode");
+    CHECK(cg_solution_interpolation_write(fn, 1, 1, "TetP2", CGNS_ENUMV(TETRA_10), 2, 0,
+                                          CGNS_ENUMV(ParametricLagrange), &si) == CG_OK &&
+          si == 1, "write of the same key replaces node 1");
+    CHECK(cg_nsolution_interpolation_read(fn, 1, 1, &ns) == CG_OK && ns == 2,
+          "replacement does not add a node");
+    REQUIRE(cg_close(fn));
+
+    /* Two nodes that collide only after normalisation: rejected on open,
+     * as the writer rejects the same key in CG_MODE_WRITE. */
+    REQUIRE(cg_open("cpex45_hotag_dup.cgns", CG_MODE_WRITE, &fn));
+    write_hex_tet_zone(fn, &B, &Z, &F);
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "TetA", CGNS_ENUMV(TETRA_4),
+                                            2, 0, CGNS_ENUMV(ParametricLagrange), &si));
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "TetB", CGNS_ENUMV(TETRA_4),
+                                            3, 0, CGNS_ENUMV(ParametricLagrange), &si));
+    CHECK(cg_solution_interpolation_write(fn, B, F, "TetC", CGNS_ENUMV(TETRA_10),
+                                          2, 0, CGNS_ENUMV(ParametricLagrange), &si) != CG_OK,
+          "writer rejects (TETRA_10,2,0) next to (TETRA_4,2,0)");
+    REQUIRE(cg_close(fn));
+    REQUIRE(cg_open("cpex45_hotag_dup.cgns", CG_MODE_MODIFY, &fn));
+    set_i4(fn, "/Base/Fam/TetB", 3, tet10);
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_hotag_dup.cgns", CG_MODE_READ, &fn) != CG_OK &&
+          strstr(cg_get_error(), "TetA") != NULL && strstr(cg_get_error(), "TetB") != NULL,
+          "(TETRA_4,2,0) and stored (TETRA_10,2,0) collide on open");
+}
+
 int main(void)
 {
     if (cg_set_file_type(CG_FILE_HDF5)) { /* fall back to the default */ }
@@ -339,6 +429,7 @@ int main(void)
     test_characteristic_length();
     test_representability();
     test_cellcenter_degrees();
+    test_stored_highorder_tag();
     if (nfail) {
         fprintf(stderr, "%d check(s) failed\n", nfail);
         return 1;
