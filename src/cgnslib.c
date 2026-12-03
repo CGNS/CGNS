@@ -18113,20 +18113,12 @@ int cg_element_isoparametric_write(int fn, int bn, int fam, const char * node_na
  * - pw: Required for 3D; pass NULL for 1D/2D
  *
  * **Coordinate Ordering Convention:**
- * Control points are ordered according to CPEX0045 high-order conventions:
- * - Tensor product elements (QUAD, HEXA): Lexicographic ordering in parametric
- *   space (u varies fastest, then v, then w)
- * - Simplicial elements (TRI, TETRA): Pascal triangle/pyramid recursion
- *   (vertices first, then edges, then faces, then interior)
- * - **Prism elements (PENTA)**: Mixed tensor product Triangle(u,v) ⊗ Line(w).
- *   w varies SLOWEST (w-major ordering):
- *   \code
- *   for (w = 0; w <= order; w++)          // Line direction (slowest)
- *     for (each triangle point at w)      // Triangle in (u,v)
- *   \endcode
- *   This is NOT a simple 3D tensor product like HEXA!
- * - Serendipity elements (QUAD_8, HEXA_20): Similar to tensor product but with
- *   interior nodes omitted
+ * The points follow the node order of the element tag: the principal vertices
+ * of the corresponding linear element come first, in the same order (CPEX-0045
+ * principal-vertex rule, which cgnscheck checks), followed by the remaining
+ * nodes in the tag's CGNS node order.  This holds for every family, including
+ * QUAD/HEXA (not lexicographic) and PENTA.  An incomplete (serendipity) tag
+ * such as QUAD_8 or HEXA_20 has the nodes of its space only.
  *
  * **Parametric Coordinate Ranges:**
  * - Quadrilateral/hexahedral elements: the bi-unit cube [-1, 1]^d
@@ -18136,12 +18128,12 @@ int cg_element_isoparametric_write(int fn, int bn, int fam, const char * node_na
  *   error cannot be detected after the fact because such coordinates are
  *   indistinguishable from valid bi-unit ones.
  *
- * **Example for QUAD_9 (tensor product, u varies fastest):**
+ * **Example for QUAD_9 (vertices, then edge midpoints, then the centre):**
  * \code
  * int npts;
  * cg_element_lagrange_interpolation_size(QUAD_9, &npts);  // npts = 9
- * double pu[9] = {-1, 0, 1, -1, 0, 1, -1, 0, 1};  // u = -1,0,1 repeated for each v
- * double pv[9] = {-1,-1,-1,  0, 0, 0,  1, 1, 1};  // v = -1,0,1 (each repeated 3 times)
+ * double pu[9] = {-1,  1, 1, -1,   0, 1, 0, -1,   0};
+ * double pv[9] = {-1, -1, 1,  1,  -1, 0, 1,  0,   0};
  * cg_element_interpolation_points_write(fn, bn, fam, einterp, pu, pv, NULL);
  * \endcode
  *
@@ -19127,8 +19119,7 @@ int cg_solution_interpolation_write(int fn, int bn, int fam, const char * node_n
  * Total size = spatial_cardinality × (TemporalDegree + 1).
  *
  * **Ordering Convention:**
- * - Spatial ordering within each time level follows CPEX0045 (Pascal triangle for
- *   simplicial, tensor product for hexahedral)
+ * - Spatial ordering within each time level follows CPEX-0045
  * - Time levels are ordered sequentially (all points at t=0, then t=1, etc.)
  * - See cg_element_interpolation_points_write() for spatial ordering details
  *
@@ -19615,7 +19606,7 @@ int cg_solution_monomial_size(CGNS_ENUMT(ElementType_t) t, int os, int ot, int *
      * narrowing store: os and ot are each bounded by CG_MAX_ORDER above, but
      * their product is not, and sz is an int the caller sizes a malloc with.
      * Without this check, (HEXA_8, os=1000, ot=1000) would silently truncate
-     * the true count of 168168168168 down to 332444957 and return CG_OK.
+     * the true count of 167836169501 (C(1003,3)*1001) down to 332444957 and return CG_OK.
      * Computed and compared in "long long" (guaranteed >= 64 bits), not
      * cgsize_t: in a 32-bit-cgsize_t build (--enable-legacy, or
      * CGNS_ENABLE_64BIT=OFF) CGSIZE_MAX == INT_MAX, so a cgsize_t-typed
@@ -24237,17 +24228,10 @@ int cg_npe_ho( CGNS_ENUMT(ElementType_t) basicType, int order, int *npe)
     }
     else if ( tmpType == CGNS_ENUMV(PENTA_6) )
     {
-        /* PENTA is a tensor product: Triangle(u,v) ⊗ Line(w)
-         * - Triangle at order p: (p+1)(p+2)/2 points (Pascal triangle)
-         * - Line at order p: (p+1) points
-         * - Total: [(p+1)(p+2)/2] × (p+1) = (p+1)²(p+2)/2
-         *
-         * IMPORTANT: Correct ordering is w-major (line varies slowest):
-         *   for w = 0 to p:
-         *     for each triangle point (u,v) at this w-level
-         *
-         * This is NOT a simple 3D tensor product like HEXA!
-         */
+        /* The complete PENTA space is Triangle(u,v) x Line(w):
+         * (p+1)(p+2)/2 triangle points times (p+1) line points,
+         * (p+1)^2(p+2)/2 in all.  This is a count only; it implies no point
+         * order (the order is vertices first, per the element tag). */
         result = (o + 1) * (o + 1) * (o + 2) / 2;
     }
     else if ( tmpType == CGNS_ENUMV(PYRA_5) )
