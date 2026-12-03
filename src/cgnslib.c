@@ -17922,11 +17922,8 @@ int cg_element_interpolation_write(int fn, int bn, int fam , const char * node_n
     if (family==0) return CG_ERROR;
 
     // Check Element Type
-    if (INVALID_ENUM(et,NofValidElementTypes) || et == CGNS_ENUMV( MIXED ) ) {
-        cgi_error("Invalid element type %s for writing Element interpolation %s",
-                  cg_ElementTypeName(et),node_name);
+    if (cgi_check_interp_key(et, 0, CGNS_ENUMV(InterpolationTypeNull), node_name))
         return CG_ERROR;
-    }
 
     // Get Basic type
     if (cg_element_basic_element_type(et,&type) != CG_OK) {
@@ -18389,8 +18386,11 @@ static int cgi_get_basis_size(CGNS_ENUMT(ElementType_t) t, int order, int *sz)
 int cg_element_lagrange_interpolation_size(CGNS_ENUMT(ElementType_t) t,
                                            int *sz)
 {
-    int result = cgi_get_basis_size(t, -1, sz);
-    return result;
+    /* Only the seven reference-element families have control points;
+     * cg_npe() would return 0 for NGON_n/NFACE_n/MIXED and 1 for NODE. */
+    if (cgi_check_interp_key(t, 0, CGNS_ENUMV(InterpolationTypeNull),
+                             NULL)) return CG_ERROR;
+    return cgi_get_basis_size(t, -1, sz);
 }
 
 /**
@@ -18893,16 +18893,13 @@ int cg_solution_interpolation_write(int fn, int bn, int fam, const char * node_n
     family = cgi_get_family(cg, bn, fam);
     if (family==0) return CG_ERROR;
     
-    // Check Element Type
-    if (INVALID_ENUM(et,NofValidElementTypes) || et == CGNS_ENUMV( MIXED ) ) {
-        cgi_error("Invalid solution type for Element interpolation (%s)",cg_ElementTypeName(et));
-        return CG_ERROR;
-    }
     // Check Interpolation Type
     if (INVALID_ENUM(it,NofValidInterpolationTypes)) {
         cgi_error("Invalid solution Interpolation type.");
         return CG_ERROR;
     }
+    // Check Element Type: depends on the InterpolationType for NGON_n/NFACE_n
+    if (cgi_check_interp_key(et, 1, it, node_name)) return CG_ERROR;
     /* Bound the degrees here, where they enter the file.  Every path that later
      * sizes this basis -- cg_npe_ho(), cg_solution_lagrange_interpolation_size(),
      * cg_solution_monomial_size() -- rejects anything outside [0, CG_MAX_ORDER],
@@ -19548,6 +19545,12 @@ int cg_solution_monomial_size(CGNS_ENUMT(ElementType_t) t, int os, int ot, int *
                   os, ot, CG_MAX_ORDER);
         return CG_ERROR;
     }
+
+    /* Monomial bases are defined for the seven reference-element families
+     * and, Cartesian only, for NGON_n (d=2) and NFACE_n (d=3); for MIXED and
+     * NODE the element dimension is meaningless here. */
+    if (cgi_check_interp_key(t, 1, CGNS_ENUMV(CartesianMonomialsPascal),
+                             NULL)) return CG_ERROR;
 
     /* Get element dimension */
     if (cg_element_dimension(t, &dim) != CG_OK) {

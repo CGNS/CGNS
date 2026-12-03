@@ -1923,6 +1923,62 @@ int cgi_sol_has_ho_basis(const cgns_sol *sol, const cgns_zone *zone)
     return 1;
 }
 
+/* CPEX-0045: which element tags an interpolation node may be keyed by.
+ *   - the BAR, TRI, QUAD, TETRA, PYRA, PENTA and HEXA families: any type;
+ *   - NGON_n and NFACE_n (polygonal / polyhedral cells): a
+ *     SolutionInterpolation_t with CartesianMonomialsPascal only, since they
+ *     have no reference element; never an ElementInterpolation_t;
+ *   - anything else (MIXED, NODE, Null, UserDefined): never.
+ * is_solution selects the SolutionInterpolation_t rule, it is its
+ * InterpolationType (ignored otherwise), and node names the node in the error
+ * (NULL for a size query).
+ * Shared by the writers and the readers so both apply one rule. */
+int cgi_check_interp_key(CGNS_ENUMT(ElementType_t) et, int is_solution,
+                         CGNS_ENUMT(InterpolationType_t) it, const char *node)
+{
+    char who[80];
+    CGNS_ENUMT(ElementType_t) basic;
+
+    /* node == NULL: a size query, not a node */
+    if (node != NULL)
+        snprintf(who, sizeof(who), "%s '%s'", is_solution ?
+                 "SolutionInterpolation_t" : "ElementInterpolation_t", node);
+    else
+        snprintf(who, sizeof(who), "%s", is_solution ?
+                 "Solution interpolation" : "Element interpolation");
+
+    if (INVALID_ENUM(et, NofValidElementTypes)) {
+        cgi_error("%s: invalid element type %d", who, (int)et);
+        return CG_ERROR;
+    }
+    basic = cgi_element_basic_type(et);
+    switch (basic) {
+    case CGNS_ENUMV(BAR_2):
+    case CGNS_ENUMV(TRI_3):
+    case CGNS_ENUMV(QUAD_4):
+    case CGNS_ENUMV(TETRA_4):
+    case CGNS_ENUMV(PYRA_5):
+    case CGNS_ENUMV(PENTA_6):
+    case CGNS_ENUMV(HEXA_8):
+        return CG_OK;
+    case CGNS_ENUMV(NGON_n):
+    case CGNS_ENUMV(NFACE_n):
+        if (is_solution && it == CGNS_ENUMV(CartesianMonomialsPascal))
+            return CG_OK;
+        if (is_solution)
+            cgi_error("%s: %s supports only CartesianMonomialsPascal, not %s",
+                      who, cg_ElementTypeName(et), cg_InterpolationTypeName(it));
+        else
+            cgi_error("%s: %s has no reference element, so no mesh "
+                      "interpolation", who, cg_ElementTypeName(et));
+        return CG_ERROR;
+    default:
+        cgi_error("%s: interpolation is not defined for element type %s",
+                  who, cg_ElementTypeName(et));
+        return CG_ERROR;
+    }
+}
+
 /* CPEX-0045 v4: CharacteristicLength is a child of the InterpolationMetadata
  * UserDefinedData_t, never a DataArray_t directly under FlowSolution_t (the
  * superseded v3 position).  Scoped to a FlowSolution_t carrying
@@ -5205,6 +5261,9 @@ int cgi_read_element_interpolation(cgns_elementInterpolation *eltinterpolation)
                   (int)eltinterpolation->type, eltinterpolation->name);
         return CG_ERROR;
     }
+    if (cgi_check_interp_key(eltinterpolation->type, 0,
+            CGNS_ENUMV(InterpolationTypeNull), eltinterpolation->name))
+        return CG_ERROR;
 
      /* DataArray_t:
      Required: none
@@ -5460,6 +5519,11 @@ int cgi_read_solution_interpolation(cgns_solutionInterpolation *sltinterpolation
         }
     }
     if(nnod) CGNS_FREE(id);
+
+    /* The element tag and the InterpolationType are both known only now. */
+    if (cgi_check_interp_key(sltinterpolation->type, 1,
+            sltinterpolation->interpolationName, sltinterpolation->name))
+        return CG_ERROR;
     
      /* DataArray_t:
      Required: none

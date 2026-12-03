@@ -26,6 +26,13 @@
  *     ordinary solution it stays an ordinary field.
  * 11. ZoneSubRegion_t rejects GridLocation InterpolationPoints on write and
  *     on read.
+ * 12. Polygonal/polyhedral cells: NFACE_n (3-D) and NGON_n (2-D) carry a
+ *     CartesianMonomialsPascal basis with N_DOFs = C(p+d,d)*(q+1); whole-zone,
+ *     PointRange and PointList sizing; CharacteristicLength round-trip; a
+ *     degree with no basis is unsizable, not a crash.
+ * 13. Tags that cannot key an interpolation node: NGON_n/NFACE_n with any
+ *     other InterpolationType, ElementInterpolation_t on NGON_n/NFACE_n, and
+ *     MIXED/NODE anywhere -- on write, on read, and in the size helpers.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -505,6 +512,244 @@ static void test_subreg_interpolation_points(void)
           "ZoneSubRegion_t with InterpolationPoints rejected on read");
 }
 
+
+/* A 3-D zone of two unit hexahedra written as polyhedra: 11 NGON_n faces
+ * (elements 1-11) and 2 NFACE_n cells (elements 12-13), bound to "Fam". */
+static void write_polyhedral_zone(int fn, int *B, int *Z, int *F)
+{
+    cgsize_t sz[3] = {12, 2, 0};
+#define V(i, j, k) (1 + (i) + 3 * (j) + 6 * (k))
+    cgsize_t faces[44] = {
+        V(0,0,0), V(0,1,0), V(0,1,1), V(0,0,1),     /* 1: x=0 */
+        V(1,0,0), V(1,1,0), V(1,1,1), V(1,0,1),     /* 2: x=1, shared */
+        V(2,0,0), V(2,1,0), V(2,1,1), V(2,0,1),     /* 3: x=2 */
+        V(0,0,0), V(1,0,0), V(1,0,1), V(0,0,1),     /* 4: y=0, cell 1 */
+        V(1,0,0), V(2,0,0), V(2,0,1), V(1,0,1),     /* 5: y=0, cell 2 */
+        V(0,1,0), V(1,1,0), V(1,1,1), V(0,1,1),     /* 6: y=1, cell 1 */
+        V(1,1,0), V(2,1,0), V(2,1,1), V(1,1,1),     /* 7: y=1, cell 2 */
+        V(0,0,0), V(1,0,0), V(1,1,0), V(0,1,0),     /* 8: z=0, cell 1 */
+        V(1,0,0), V(2,0,0), V(2,1,0), V(1,1,0),     /* 9: z=0, cell 2 */
+        V(0,0,1), V(1,0,1), V(1,1,1), V(0,1,1),     /* 10: z=1, cell 1 */
+        V(1,0,1), V(2,0,1), V(2,1,1), V(1,1,1)};    /* 11: z=1, cell 2 */
+#undef V
+    cgsize_t foff[12], cells[12] = {1, 2, 4, 6, 8, 10, -2, 3, 5, 7, 9, 11};
+    cgsize_t coff[3] = {0, 6, 12};
+    double x[12], y[12], z[12];
+    int k, C, S;
+
+    for (k = 0; k < 12; k++) {
+        x[k] = (double)(k % 3);
+        y[k] = (double)((k / 3) % 2);
+        z[k] = (double)(k / 6);
+    }
+    for (k = 0; k < 12; k++) foff[k] = 4 * k;
+    REQUIRE(cg_base_write(fn, "Base", 3, 3, B));
+    REQUIRE(cg_zone_write(fn, *B, "Zone", sz, CGNS_ENUMV(Unstructured), Z));
+    REQUIRE(cg_coord_write(fn, *B, *Z, CGNS_ENUMV(RealDouble), "CoordinateX", x, &C));
+    REQUIRE(cg_coord_write(fn, *B, *Z, CGNS_ENUMV(RealDouble), "CoordinateY", y, &C));
+    REQUIRE(cg_coord_write(fn, *B, *Z, CGNS_ENUMV(RealDouble), "CoordinateZ", z, &C));
+    REQUIRE(cg_poly_section_write(fn, *B, *Z, "Faces", CGNS_ENUMV(NGON_n), 1, 11, 0,
+                                  faces, foff, &S));
+    REQUIRE(cg_poly_section_write(fn, *B, *Z, "Cells", CGNS_ENUMV(NFACE_n), 12, 13, 0,
+                                  cells, coff, &S));
+    REQUIRE(cg_family_write(fn, *B, "Fam", F));
+    REQUIRE(cg_goto(fn, *B, "Zone_t", *Z, NULL));
+    REQUIRE(cg_famname_write("Fam"));
+}
+
+/* 12. Polygonal and polyhedral cells. */
+static void test_polygonal_cells(void)
+{
+    int fn, B, Z, F, S, Sr, Sl, Sbad, Fld, si, nscale, dd, k;
+    cgsize_t dv[3], ne, rng[2] = {12, 13}, cell2 = 13, rmin = 1, rmax = 8;
+    double d8[8], back8[8], h[6] = {0.5, 0.5, 0.5, 0.5, 0.5, 0.5}, hb[6];
+
+    for (k = 0; k < 8; k++) d8[k] = 1.0 + k;
+
+    /* ---- 3-D: NFACE_n cells, NGON_n faces excluded from the cell set */
+    REQUIRE(cg_open("cpex45_nface.cgns", CG_MODE_WRITE, &fn));
+    write_polyhedral_zone(fn, &B, &Z, &F);
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "PolyP1", CGNS_ENUMV(NFACE_n),
+                                            1, 0, CGNS_ENUMV(CartesianMonomialsPascal), &si));
+    REQUIRE(cg_sol_write(fn, B, Z, "FS", CGNS_ENUMV(InterpolationPoints), &S));
+    REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, S, 1, 0));
+    REQUIRE(cg_field_write(fn, B, Z, S, CGNS_ENUMV(RealDouble), "Density", d8, &Fld));
+    REQUIRE(cg_sol_characteristic_length_write(fn, B, Z, S, 3, 2, h));
+
+    REQUIRE(cg_sol_ptset_write(fn, B, Z, "FS_Range", CGNS_ENUMV(InterpolationPoints),
+                               CGNS_ENUMV(PointRange), 2, rng, &Sr));
+    REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, Sr, 1, 0));
+    REQUIRE(cg_sol_ptset_write(fn, B, Z, "FS_List", CGNS_ENUMV(InterpolationPoints),
+                               CGNS_ENUMV(PointList), 1, &cell2, &Sl));
+    REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, Sl, 1, 0));
+    REQUIRE(cg_field_write(fn, B, Z, Sl, CGNS_ENUMV(RealDouble), "Density", d8, &Fld));
+
+    /* No (NFACE_n, 2, 0) node: the length is underivable, the write refused. */
+    REQUIRE(cg_sol_write(fn, B, Z, "FS_P2", CGNS_ENUMV(InterpolationPoints), &Sbad));
+    REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, Sbad, 2, 0));
+    CHECK(cg_field_write(fn, B, Z, Sbad, CGNS_ENUMV(RealDouble), "Density", d8, &Fld)
+          != CG_OK, "no basis resolves for NFACE_n at p=2: field write refused");
+    REQUIRE(cg_close(fn));
+
+    REQUIRE(cg_open("cpex45_nface.cgns", CG_MODE_READ, &fn));
+    CHECK(cg_sol_size(fn, 1, 1, S, &dd, dv) == CG_OK && dd == 1 && dv[0] == 8,
+          "NFACE_n at p=1: 2 cells x C(4,3) = 8, NGON_n faces excluded");
+    CHECK(cg_sol_size(fn, 1, 1, Sr, &dd, dv) == CG_OK && dv[0] == 8,
+          "PointRange over both NFACE_n cells sizes to 8");
+    CHECK(cg_sol_size(fn, 1, 1, Sl, &dd, dv) == CG_OK && dv[0] == 4,
+          "PointList of one NFACE_n cell sizes to 4");
+    CHECK(cg_field_read(fn, 1, 1, 1, "Density", CGNS_ENUMV(RealDouble), &rmin, &rmax,
+                        back8) == CG_OK && back8[0] == 1.0 && back8[7] == 8.0,
+          "NFACE_n field round-trip");
+    CHECK(cg_sol_characteristic_length_read(fn, 1, 1, 1, &nscale, &ne, hb) == CG_OK &&
+          nscale == 3 && ne == 2 && hb[5] == 0.5,
+          "per-axis CharacteristicLength over NFACE_n cells round-trip");
+    cg_close(fn);
+
+    /* ---- 2-D: NGON_n sections are the cells */
+    {
+        cgsize_t sz2[3] = {6, 2, 0};
+        cgsize_t quads[8] = {1, 2, 5, 4, 2, 3, 6, 5}, qoff[3] = {0, 4, 8};
+        double x[6] = {0, 1, 2, 0, 1, 2}, y[6] = {0, 0, 0, 1, 1, 1}, d12[12] = {0};
+        int C, Se;
+
+        REQUIRE(cg_open("cpex45_ngon2d.cgns", CG_MODE_WRITE, &fn));
+        REQUIRE(cg_base_write(fn, "Base", 2, 2, &B));
+        REQUIRE(cg_zone_write(fn, B, "Zone", sz2, CGNS_ENUMV(Unstructured), &Z));
+        REQUIRE(cg_coord_write(fn, B, Z, CGNS_ENUMV(RealDouble), "CoordinateX", x, &C));
+        REQUIRE(cg_coord_write(fn, B, Z, CGNS_ENUMV(RealDouble), "CoordinateY", y, &C));
+        REQUIRE(cg_poly_section_write(fn, B, Z, "Cells", CGNS_ENUMV(NGON_n), 1, 2, 0,
+                                      quads, qoff, &Se));
+        REQUIRE(cg_family_write(fn, B, "Fam", &F));
+        REQUIRE(cg_goto(fn, B, "Zone_t", Z, NULL));
+        REQUIRE(cg_famname_write("Fam"));
+        REQUIRE(cg_solution_interpolation_write(fn, B, F, "PolyP2", CGNS_ENUMV(NGON_n),
+                                                2, 0, CGNS_ENUMV(CartesianMonomialsPascal), &si));
+        REQUIRE(cg_sol_write(fn, B, Z, "FS", CGNS_ENUMV(InterpolationPoints), &S));
+        REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, S, 2, 0));
+        REQUIRE(cg_field_write(fn, B, Z, S, CGNS_ENUMV(RealDouble), "Density", d12, &Fld));
+        REQUIRE(cg_close(fn));
+        CHECK(cg_open("cpex45_ngon2d.cgns", CG_MODE_READ, &fn) == CG_OK,
+              "2-D NGON_n high-order file opens");
+        CHECK(cg_sol_size(fn, 1, 1, S, &dd, dv) == CG_OK && dv[0] == 12,
+              "NGON_n cells at p=2: 2 x C(4,2) = 12");
+        cg_close(fn);
+    }
+}
+
+/* Rewrite the InterpolationType string of a SolutionInterpolation_t. */
+static void set_interp_type(int fn, const char *path, const char *name)
+{
+    int cgio;
+    double root, id;
+    cgsize_t len = (cgsize_t)strlen(name);
+
+    REQUIRE(cg_get_cgio(fn, &cgio));
+    REQUIRE(cg_root_id(fn, &root));
+    if (cgio_get_node_id(cgio, root, path, &id) ||
+        cgio_set_dimensions(cgio, id, "C1", 1, &len) ||
+        cgio_write_all_data(cgio, id, name)) {
+        fprintf(stderr, "set_interp_type %s failed\n", path);
+        exit(1);
+    }
+}
+
+/* 13. Tags that cannot key an interpolation node. */
+static void test_interp_key_rejected(void)
+{
+    int fn, B, Z, F, si, en, sz;
+    int ngon[1] = {(int)CGNS_ENUMV(NGON_n)};
+    int mixed[3] = {(int)CGNS_ENUMV(MIXED), 1, 0};
+
+    REQUIRE(cg_open("cpex45_badkey.cgns", CG_MODE_WRITE, &fn));
+    write_polyhedral_zone(fn, &B, &Z, &F);
+    CHECK(cg_solution_interpolation_write(fn, B, F, "L", CGNS_ENUMV(NFACE_n), 1, 0,
+              CGNS_ENUMV(ParametricLagrange), &si) != CG_OK,
+          "ParametricLagrange keyed NFACE_n rejected");
+    CHECK(cg_solution_interpolation_write(fn, B, F, "M", CGNS_ENUMV(NGON_n), 1, 0,
+              CGNS_ENUMV(ParametricMonomialsPascal), &si) != CG_OK,
+          "ParametricMonomialsPascal keyed NGON_n rejected");
+    CHECK(cg_solution_interpolation_write(fn, B, F, "I", CGNS_ENUMV(NFACE_n), 1, 0,
+              CGNS_ENUMV(IsoParametric), &si) != CG_OK,
+          "IsoParametric keyed NFACE_n rejected");
+    CHECK(cg_solution_interpolation_write(fn, B, F, "U", CGNS_ENUMV(NFACE_n), 1, 0,
+              CGNS_ENUMV(InterpolationTypeUserDefined), &si) != CG_OK,
+          "UserDefined keyed NFACE_n rejected");
+    CHECK(cg_solution_interpolation_write(fn, B, F, "Mx", CGNS_ENUMV(MIXED), 1, 0,
+              CGNS_ENUMV(CartesianMonomialsPascal), &si) != CG_OK,
+          "SolutionInterpolation_t keyed MIXED rejected");
+    CHECK(cg_solution_interpolation_write(fn, B, F, "Nd", CGNS_ENUMV(NODE), 1, 0,
+              CGNS_ENUMV(CartesianMonomialsPascal), &si) != CG_OK,
+          "SolutionInterpolation_t keyed NODE rejected");
+    CHECK(cg_element_interpolation_write(fn, B, F, "Eg", CGNS_ENUMV(NGON_n), &en) != CG_OK,
+          "ElementInterpolation_t keyed NGON_n rejected");
+    CHECK(cg_element_isoparametric_write(fn, B, F, "Ef", CGNS_ENUMV(NFACE_n), &en) != CG_OK,
+          "isoparametric ElementInterpolation_t keyed NFACE_n rejected");
+    CHECK(cg_element_interpolation_write(fn, B, F, "Em", CGNS_ENUMV(MIXED), &en) != CG_OK,
+          "ElementInterpolation_t keyed MIXED rejected");
+    CHECK(cg_element_interpolation_write(fn, B, F, "En", CGNS_ENUMV(NODE), &en) != CG_OK,
+          "ElementInterpolation_t keyed NODE rejected");
+    /* Valid nodes, corrupted below the library for the read checks. */
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "PolyC", CGNS_ENUMV(NFACE_n), 1, 0,
+                                            CGNS_ENUMV(CartesianMonomialsPascal), &si));
+    REQUIRE(cg_close(fn));
+
+    /* Size helpers: a clean error, never a count. */
+    CHECK(cg_element_lagrange_interpolation_size(CGNS_ENUMV(NGON_n), &sz) != CG_OK,
+          "Lagrange size of NGON_n is an error");
+    CHECK(cg_element_lagrange_interpolation_size(CGNS_ENUMV(NODE), &sz) != CG_OK,
+          "Lagrange size of NODE is an error");
+    CHECK(cg_solution_lagrange_interpolation_size(CGNS_ENUMV(NFACE_n), 1, 0, &sz) != CG_OK,
+          "solution Lagrange size of NFACE_n is an error");
+    CHECK(cg_npe_ho(CGNS_ENUMV(NGON_n), 2, &sz) != CG_OK, "cg_npe_ho(NGON_n) is an error");
+    CHECK(cg_npe_ho(CGNS_ENUMV(MIXED), 2, &sz) != CG_OK, "cg_npe_ho(MIXED) is an error");
+    CHECK(cg_solution_monomial_size(CGNS_ENUMV(NFACE_n), 1, 0, &sz) == CG_OK && sz == 4,
+          "monomial size of NFACE_n at p=1 is 4");
+    CHECK(cg_solution_monomial_size(CGNS_ENUMV(NGON_n), 2, 1, &sz) == CG_OK && sz == 12,
+          "monomial size of NGON_n at (2,1) is 12");
+    CHECK(cg_solution_monomial_size(CGNS_ENUMV(MIXED), 1, 0, &sz) != CG_OK,
+          "monomial size of MIXED is an error");
+    CHECK(cg_solution_monomial_size(CGNS_ENUMV(NODE), 1, 0, &sz) != CG_OK,
+          "monomial size of NODE is an error");
+
+    /* Read: NFACE_n with a non-Cartesian type. */
+    REQUIRE(cg_open("cpex45_badkey.cgns", CG_MODE_MODIFY, &fn));
+    set_interp_type(fn, "/Base/Fam/PolyC/InterpolationType", "ParametricLagrange");
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_badkey.cgns", CG_MODE_READ, &fn) != CG_OK &&
+          strstr(cg_get_error(), "PolyC") != NULL,
+          "NFACE_n SolutionInterpolation_t with ParametricLagrange rejected on read");
+
+    /* Read: SolutionInterpolation_t keyed MIXED; ElementInterpolation_t
+     * keyed NGON_n. */
+    {
+        int fn2;
+        REQUIRE(cg_open("cpex45_badkey2.cgns", CG_MODE_WRITE, &fn2));
+        write_polyhedral_zone(fn2, &B, &Z, &F);
+        REQUIRE(cg_solution_interpolation_write(fn2, B, F, "S", CGNS_ENUMV(HEXA_8), 1, 0,
+                                                CGNS_ENUMV(ParametricLagrange), &si));
+        REQUIRE(cg_element_interpolation_write(fn2, B, F, "E", CGNS_ENUMV(QUAD_9), &en));
+        REQUIRE(cg_close(fn2));
+
+        REQUIRE(cg_open("cpex45_badkey2.cgns", CG_MODE_MODIFY, &fn2));
+        set_i4(fn2, "/Base/Fam/S", 3, mixed);
+        REQUIRE(cg_close(fn2));
+        CHECK(cg_open("cpex45_badkey2.cgns", CG_MODE_READ, &fn2) != CG_OK,
+              "SolutionInterpolation_t keyed MIXED rejected on read");
+
+        REQUIRE(cg_open("cpex45_badkey3.cgns", CG_MODE_WRITE, &fn2));
+        write_polyhedral_zone(fn2, &B, &Z, &F);
+        REQUIRE(cg_element_interpolation_write(fn2, B, F, "E", CGNS_ENUMV(QUAD_9), &en));
+        REQUIRE(cg_close(fn2));
+        REQUIRE(cg_open("cpex45_badkey3.cgns", CG_MODE_MODIFY, &fn2));
+        set_i4(fn2, "/Base/Fam/E", 1, ngon);
+        REQUIRE(cg_close(fn2));
+        CHECK(cg_open("cpex45_badkey3.cgns", CG_MODE_READ, &fn2) != CG_OK &&
+              strstr(cg_get_error(), "NGON_n") != NULL,
+              "ElementInterpolation_t keyed NGON_n rejected on read");
+    }
+}
+
 int main(void)
 {
     if (cg_set_file_type(CG_FILE_HDF5)) { /* fall back to the default */ }
@@ -519,6 +764,8 @@ int main(void)
     test_stored_highorder_tag();
     test_charlen_under_flowsolution();
     test_subreg_interpolation_points();
+    test_polygonal_cells();
+    test_interp_key_rejected();
     if (nfail) {
         fprintf(stderr, "%d check(s) failed\n", nfail);
         return 1;

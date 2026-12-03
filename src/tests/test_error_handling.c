@@ -42,36 +42,28 @@ int test_invalid_types(void)
     }
     printf("MIXED element type correctly rejected (error code: %d)\n", result);
 
-    /* NODE is a valid tag, not a degenerate one: it is 0-dimensional, so its
-     * basis has exactly one control point.  Accepting it is correct, and the
-     * cardinality is what makes that meaningful -- assert both. */
-    printf("Testing NODE element type (0-dimensional, one control point)...\n");
+    /* CPEX-0045 defines interpolation only for the BAR, TRI, QUAD, TETRA,
+     * PYRA, PENTA and HEXA families (and, solution-only, NGON_n/NFACE_n), so
+     * NODE is rejected, and its basis has no size. */
+    printf("Testing NODE element type...\n");
     result = cg_element_interpolation_write(cgfile, cgbase, cgfamily, "NodeInterp",
                                            CGNS_ENUMV(NODE), &cgeinterp);
-    if (result != CG_OK)
+    if (result == CG_OK)
     {
-        fprintf(stderr, "ERROR: NODE element type should be accepted: %s\n",
-                cg_get_error());
+        fprintf(stderr, "ERROR: NODE element type should have been rejected\n");
         cg_close(cgfile);
         return 1;
     }
     {
         int nsize = -1;
-        if (cg_element_lagrange_interpolation_size(CGNS_ENUMV(NODE), &nsize))
+        if (cg_element_lagrange_interpolation_size(CGNS_ENUMV(NODE), &nsize) == CG_OK)
         {
-            fprintf(stderr, "ERROR: cannot size the NODE basis: %s\n", cg_get_error());
-            cg_close(cgfile);
-            return 1;
-        }
-        if (nsize != 1)
-        {
-            fprintf(stderr, "ERROR: NODE basis should have 1 control point, got %d\n",
-                    nsize);
+            fprintf(stderr, "ERROR: NODE basis should have no size, got %d\n", nsize);
             cg_close(cgfile);
             return 1;
         }
     }
-    printf("NODE accepted with a 1-point basis (index=%d)\n", cgeinterp);
+    printf("NODE element type correctly rejected (error code: %d)\n", result);
 
     printf("Testing out-of-range element type enum...\n");
     /* Completely invalid enum value */

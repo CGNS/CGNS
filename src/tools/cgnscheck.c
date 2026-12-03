@@ -7867,6 +7867,21 @@ static void check_family (int fam)
             warning(2, "SolutionInterpolation \"%s\": temporalDegree %d is outside "
                     "typical range [0-10]", name, ot);
 
+        /* NGON_n/NFACE_n have no reference element: the only basis is
+         * CartesianMonomialsPascal (cg_open enforces it), with N_DOFs from
+         * the monomial count, and there are no control points to check. */
+        if (etype == CGNS_ENUMV(NGON_n) || etype == CGNS_ENUMV(NFACE_n)) {
+            int nmono;
+            if (cg_solution_monomial_size(etype, os, ot, &nmono) != CG_OK)
+                error("SolutionInterpolation \"%s\": monomial count for %s at "
+                      "degrees (spatial=%d, temporal=%d) cannot be computed",
+                      name, cg_ElementTypeName(etype), os, ot);
+            else if (verbose)
+                printf ("    SolutionInterpolation N_DOFs=%d (polytopal, "
+                        "Cartesian monomials)\n", nmono);
+            continue;
+        }
+
         /* Validate: Get expected size for this element type and orders */
         int tmp_i2;
         if (cg_solution_lagrange_interpolation_size(etype, os, ot, &tmp_i2) != CG_OK) {
