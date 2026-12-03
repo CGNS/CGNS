@@ -2115,6 +2115,17 @@ int cgi_read_sol(int in_link, double parent_id, int *nsols, cgns_sol **sol,
             sol[0][s].ho_ptset_datasize = -1;
         }
 
+        /* CPEX-0045: the field length is a sum over an element list, which a
+         * Structured zone does not have; cgi_check_location refuses this on
+         * write.  Without this check the reader failed later in cgi_datasize
+         * with an "Internal error". */
+        if (sol[0][s].location == CGNS_ENUMV(InterpolationPoints) &&
+            zone != NULL && zone->type == CGNS_ENUMV(Structured)) {
+            cgi_error("FlowSolution '%s': GridLocation InterpolationPoints is "
+                      "not valid in Structured zone '%s'", sol[0][s].name,
+                      zone->name);
+            goto error_free_id;
+        }
         if (sol[0][s].location == CGNS_ENUMV(InterpolationPoints) &&
             sol[0][s].spatialDegree < 0) {
             cgi_error("FlowSolution: InterpolationPoints solution requires an InterpolationDegrees child node");

@@ -12,7 +12,8 @@
  *     read and npoints read resolve the mesh node, ignore a disagreeing degree
  *     with a warning in either direction,
  *     and report CG_NODE_NOT_FOUND where only the standard layout applies.
- *  5. InterpolationPoints is rejected on a Structured zone by cg_sol_write.
+ *  5. InterpolationPoints is rejected on a Structured zone by cg_sol_write
+ *     and on read.
  *  6. CharacteristicLength is written only for CartesianMonomialsPascal, and
  *     create refuses an existing array of a different shape.
  *  7. Degree-of-freedom representability is enforced on write.
@@ -254,18 +255,37 @@ static void test_isoparametric(void)
     cg_close(fn);
 }
 
-/* 5. Structured zone. */
+/* 5. Structured zone: refused on write, and on read. */
 static void test_structured_rejected(void)
 {
-    int fn, B, Z, S;
+    int fn, B, Z, S, cgio;
     cgsize_t sz[9] = {3, 3, 3, 2, 2, 2, 0, 0, 0};
+    double root, id;
+    const char *loc = "InterpolationPoints";
+    cgsize_t len = (cgsize_t)strlen(loc);
 
     REQUIRE(cg_open("cpex45_struct.cgns", CG_MODE_WRITE, &fn));
     REQUIRE(cg_base_write(fn, "Base", 3, 3, &B));
     REQUIRE(cg_zone_write(fn, B, "Zone", sz, CGNS_ENUMV(Structured), &Z));
     CHECK(cg_sol_write(fn, B, Z, "FS", CGNS_ENUMV(InterpolationPoints), &S) != CG_OK,
           "InterpolationPoints rejected on a Structured zone");
-    cg_close(fn);
+    REQUIRE(cg_sol_write(fn, B, Z, "FS_CC", CGNS_ENUMV(CellCenter), &S));
+    REQUIRE(cg_close(fn));
+
+    /* The same layout built below the library. */
+    REQUIRE(cg_open("cpex45_struct.cgns", CG_MODE_MODIFY, &fn));
+    REQUIRE(cg_get_cgio(fn, &cgio));
+    REQUIRE(cg_root_id(fn, &root));
+    if (cgio_get_node_id(cgio, root, "/Base/Zone/FS_CC/GridLocation", &id) ||
+        cgio_set_dimensions(cgio, id, "C1", 1, &len) ||
+        cgio_write_all_data(cgio, id, loc)) {
+        fprintf(stderr, "rewrite GridLocation failed\n");
+        exit(1);
+    }
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_struct.cgns", CG_MODE_READ, &fn) != CG_OK &&
+          strstr(cg_get_error(), "Structured") != NULL,
+          "InterpolationPoints on a Structured zone rejected on read");
 }
 
 /* 6. CharacteristicLength. */
