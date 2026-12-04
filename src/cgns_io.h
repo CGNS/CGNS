@@ -87,6 +87,7 @@
 #define CGIO_ERR_DIMENSIONS  -16
 #define CGIO_ERR_BAD_TYPE    -17
 #define CGIO_ERR_NOT_HDF5    -18
+#define CGIO_ERR_DATA_SIZE   -19
 
 #ifdef __cplusplus
 extern "C" {
@@ -144,6 +145,12 @@ CGEXTERN int cgio_copy_dimensions (
     int ndims,
     const cglong_t *dims64,
     cgsize_t *dims
+);
+
+CGEXTERN int cgio_check_data_size (
+    int cgio_num,
+    double id,
+    cglong_t nbytes
 );
 
 /*---------------------------------------------------------*/

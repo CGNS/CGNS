@@ -456,11 +456,16 @@ static track_id(hid_t refid, hid_t trackid)
   }
   else
   {
-    if (mta_root->n_extids[fn]>mta_root->x_extids[fn])
+    /* x_extids is the capacity; grow before index n_extids is used */
+    if (mta_root->n_extids[fn]>=mta_root->x_extids[fn])
     {
+      hid_t *grown;
+      maxhid=(size_t)(mta_root->x_extids[fn]+256)*sizeof(hid_t);
+      grown=(hid_t*)realloc(mta_root->g_extids[fn],maxhid);
+      /* untracked IDs are not closed with the file, but stay valid */
+      if (grown == NULL) return;
+      mta_root->g_extids[fn]=grown;
       mta_root->x_extids[fn]+=256;
-      maxhid=mta_root->x_extids[fn]*sizeof(hid_t*);
-      mta_root->g_extids[fn]=(hid_t*)realloc(mta_root->g_extids[fn],maxhid);
       ADFH_DEBUG((">ADFH track_ids realloc up to [%d]",\
                   mta_root->x_extids[fn]));
 
@@ -2200,6 +2205,10 @@ void ADFH_Database_Open(const char   *name,
   if (mta_root==NULL)
   {
     mta_root=(ADFH_MTA*)malloc(sizeof(struct _ADFH_MTA));
+    if (mta_root == NULL) {
+      set_error(MEMORY_ALLOCATION_FAILED, err);
+      return;
+    }
     mta_root->g_init = 0;
   }
   mta_root->g_error_state = 0;
@@ -2707,8 +2716,9 @@ void ADFH_Database_Close(const double  root,
 #else
   ADFH_DEBUG(("ADFH_Database_Close 3"));
   nobj = H5Fget_obj_count(fid, H5F_OBJ_ALL|H5F_OBJ_LOCAL);
-  if (nobj) {
-    objs = (hid_t *) malloc (nobj * sizeof(hid_t));
+  /* without memory for the ID list, leave closing objects to H5Fclose */
+  if (nobj > 0 &&
+      (objs = (hid_t *) malloc ((size_t)nobj * sizeof(hid_t))) != NULL) {
 
     /* close datatypes */
 
@@ -3012,6 +3022,108 @@ void ADFH_Get_Dimension_Values(const double  id,
     H5Dclose(did);
   }
   H5Gclose(hid);
+}
+
+/* ----------------------------------------------------------------- */
+
+/* Upper bound, in bytes, on the data that reading the node can return,
+   judged from the storage HDF5 has allocated for it. Unfiltered data
+   occupies its full size on disk; deflate compresses by at most 1032:1.
+   Sets *max_bytes to -1 when no bound can be given (a filter whose
+   ratio is unknown), and to 0 when the node has no data. */
+#define ADFH_BOUND_LIMIT ((hsize_t)1 << 62)
+
+void ADFH_Get_Data_Bound(const double id, cglong_t *max_bytes, int *err)
+{
+  hid_t hid, did, pid;
+  hsize_t stored;
+  int i, nfilters;
+  int unbounded = 0, deflated = 0;
+
+  ADFH_DEBUG(("ADFH_Get_Data_Bound"));
+
+  *max_bytes = 0;
+  set_error(NO_ERROR, err);
+  if ((hid = open_node(id, err)) < 0) return;
+  if (!H5Lexists(hid, D_DATA, H5P_DEFAULT)) {
+    H5Gclose(hid);
+    return;
+  }
+  if ((did = H5Dopen2(hid, D_DATA, H5P_DEFAULT)) < 0) {
+    H5Gclose(hid);
+    set_error(NO_DATA, err);
+    return;
+  }
+  stored = H5Dget_storage_size(did);
+  if ((pid = H5Dget_create_plist(did)) < 0) {
+    unbounded = 1;
+  }
+  else {
+    nfilters = H5Pget_nfilters(pid);
+    for (i = 0; i < nfilters; i++) {
+      unsigned int flags, cd_values[8];
+      size_t cd_nelmts = 8;
+      H5Z_filter_t filter = H5Pget_filter2(pid, (unsigned)i, &flags,
+                                           &cd_nelmts, cd_values,
+                                           0, NULL, NULL);
+      if (filter == H5Z_FILTER_DEFLATE)
+        deflated = 1;
+      else if (filter != H5Z_FILTER_SHUFFLE &&
+               filter != H5Z_FILTER_FLETCHER32)
+        unbounded = 1;
+    }
+    H5Pclose(pid);
+  }
+  H5Dclose(did);
+  H5Gclose(hid);
+
+  if (unbounded)
+    *max_bytes = -1;
+  else if (deflated)
+    *max_bytes = stored > (ADFH_BOUND_LIMIT / 1032) ?
+                 -1 : (cglong_t)(stored * 1032);
+  else
+    *max_bytes = stored > ADFH_BOUND_LIMIT ? -1 : (cglong_t)stored;
+}
+
+/* ----------------------------------------------------------------- */
+
+/* Data of at most this many bytes is read whatever the file stores */
+#define ADFH_DATA_SIZE_SLACK (64 * 1024)
+
+/* Check before reading a whole dataset of npoints values into a buffer
+   of msize-byte values: the extent comes from the file, so the buffer
+   size must not overflow and the data must be consistent with the
+   storage HDF5 holds for it. Returns 0 if the read may go ahead. */
+static int check_whole_read(double id, hid_t did, hssize_t npoints,
+                            size_t msize, int *err)
+{
+  cglong_t max_bytes;
+  hid_t tid;
+  size_t fsize = 1;
+
+  if (npoints < 0 || (msize && (hsize_t)npoints > ((size_t)-1) / msize)) {
+    set_error(REQUESTED_DATA_TOO_LONG, err);
+    return 1;
+  }
+  if ((tid = H5Dget_type(did)) >= 0) {
+    fsize = H5Tget_size(tid);
+    H5Tclose(tid);
+    if (fsize == 0) fsize = 1;
+  }
+  if ((hsize_t)npoints > ADFH_BOUND_LIMIT / fsize) {
+    set_error(REQUESTED_DATA_TOO_LONG, err);
+    return 1;
+  }
+  if ((hsize_t)npoints * fsize <= ADFH_DATA_SIZE_SLACK) return 0;
+  ADFH_Get_Data_Bound(id, &max_bytes, err);
+  if (*err != NO_ERROR) return 1;
+  if (max_bytes >= 0 &&
+      (hsize_t)npoints * fsize > (hsize_t)max_bytes + ADFH_DATA_SIZE_SLACK) {
+    set_error(REQUESTED_DATA_TOO_LONG, err);
+    return 1;
+  }
+  return 0;
 }
 
 /* ----------------------------------------------------------------- */
@@ -3453,6 +3565,7 @@ void ADFH_Read_Block_Data(const double ID,
 {
   hid_t hid, did, mid, dspace;
   size_t size, count, offset;
+  hssize_t npoints;
   char *buff;
   hid_t xfer_prp = H5P_DEFAULT;
 
@@ -3485,10 +3598,11 @@ void ADFH_Read_Block_Data(const double ID,
 
   dspace = H5Dget_space(did);
   ADFH_CHECK_HID(dspace);
-  count = (size_t)H5Sget_simple_extent_npoints(dspace);
+  npoints = H5Sget_simple_extent_npoints(dspace);
   H5Sclose(dspace);
+  count = npoints < 0 ? 0 : (size_t)npoints;
 
-  if ((size_t)b_end > count) {
+  if (npoints < 0 || (size_t)b_end > count) {
     H5Dclose(did);
     H5Gclose(hid);
     set_error(END_OUT_OF_DEFINED_RANGE, err);
@@ -3503,12 +3617,20 @@ void ADFH_Read_Block_Data(const double ID,
     mid = to_HDF_data_type(m_data_type);
   }
   else {
+    H5Dclose(did);
+    H5Gclose(hid);
     set_error(INVALID_DATA_TYPE, err);
     return;
   }
   ADFH_CHECK_HID(mid);
   size = H5Tget_size(mid);
 
+  if (check_whole_read(ID, did, npoints, size, err)) {
+    H5Tclose(mid);
+    H5Dclose(did);
+    H5Gclose(hid);
+    return;
+  }
   if ((buff = (char *) malloc (size * count)) == NULL) {
     H5Tclose(mid);
     H5Dclose(did);
@@ -3802,6 +3924,7 @@ void ADFH_Write_Block_Data(const double ID,
 {
   hid_t hid, did, mid, tid, dspace;
   size_t size, count, offset;
+  hssize_t npoints;
   char *buff;
   hid_t xfer_prp = H5P_DEFAULT;
 
@@ -3836,10 +3959,11 @@ void ADFH_Write_Block_Data(const double ID,
 
   dspace = H5Dget_space(did);
   ADFH_CHECK_HID(dspace);
-  count = (size_t)H5Sget_simple_extent_npoints(dspace);
+  npoints = H5Sget_simple_extent_npoints(dspace);
   H5Sclose(dspace);
+  count = npoints < 0 ? 0 : (size_t)npoints;
 
-  if ((size_t)b_end > count) {
+  if (npoints < 0 || (size_t)b_end > count) {
     H5Dclose(did);
     set_error(END_OUT_OF_DEFINED_RANGE, err);
     return;
@@ -3856,6 +3980,12 @@ void ADFH_Write_Block_Data(const double ID,
   ADFH_CHECK_HID(mid);
   size = H5Tget_size(mid);
 
+  if (check_whole_read(ID, did, npoints, size, err)) {
+    H5Tclose(mid);
+    H5Tclose(tid);
+    H5Dclose(did);
+    return;
+  }
   if ((buff = (char *) malloc (size * count)) == NULL) {
     H5Tclose(mid);
     H5Tclose(tid);

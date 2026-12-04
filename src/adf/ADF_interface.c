@@ -213,6 +213,13 @@ extern char data_chunk_start_tag[];
                       ADF_Error_Message( error_flag, 0L );\
                       ADFI_Abort( error_flag) ; }         \
                     else { return ; } }
+/* Frees a table allocated earlier in the function before returning */
+#define CHECK_ADF_ABORT_FREE( error_flag, ptr ) if( error_flag != NO_ERROR ) { \
+                    free( ptr ) ; ptr = NULL ;            \
+                    if( ADF_abort_on_error == TRUE ) {    \
+                      ADF_Error_Message( error_flag, 0L );\
+                      ADFI_Abort( error_flag) ; }         \
+                    else { return ; } }
 /* Added to remove memory leaks in ADF_Get_Node_ID */
 #define CHECK_ADF_ABORT1( error_flag ) if( error_flag != NO_ERROR ) { \
                     free (name_tmp);                      \
@@ -1211,7 +1218,7 @@ else {  /** this node is NOT a link **/
 
    for( i=0; i<num_ids; i++ ) {
       ADF_Delete( ID, ids[i], error_return ) ;  /* recursion */
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, ids ) ;
       } /* end for */
 
    if( num_ids > 0 ) {
@@ -1937,6 +1944,46 @@ CHECK_ADF_ABORT( *error_return ) ;
 
 } /* end of ADF_Get_Number_of_Dimensions */
 /* end of file ADF_Get_Number_of_Dimensions.c */
+/* file ADF_Get_File_Size.c */
+/***********************************************************************
+ADF Get File Size:
+
+Return the size in bytes of the file holding a node's data, following
+links. A node cannot store more data than this, so it bounds sizes read
+from the node header.
+
+ADF_Get_File_Size( ID, file_size, error_return )
+input:  const double ID		The ID of the node to use.
+output: cglong_t *file_size	The size of the file in bytes.
+output: int *error_return	Error return.
+***********************************************************************/
+void	ADF_Get_File_Size(
+		const double ID,
+		cglong_t *file_size,
+		int *error_return )
+{
+unsigned int 			file_index ;
+struct DISK_POINTER		block_offset ;
+struct NODE_HEADER		node ;
+double				LID ;
+
+if( file_size == NULL ) {
+   *error_return = NULL_POINTER ;
+   CHECK_ADF_ABORT( *error_return ) ;
+   } /* end if */
+
+*error_return = NO_ERROR ;
+*file_size = 0 ;
+
+ADFI_chase_link( ID, &LID, &file_index, &block_offset,
+		&node, error_return ) ;
+CHECK_ADF_ABORT( *error_return ) ;
+
+ADFI_get_file_size( file_index, file_size, error_return ) ;
+CHECK_ADF_ABORT( *error_return ) ;
+
+} /* end of ADF_Get_File_Size */
+/* end of file ADF_Get_File_Size.c */
 /* file ADF_Get_Root_ID.c */
 /***********************************************************************
 ADF_Get_Root_ID:
@@ -2293,8 +2340,26 @@ if( num_children == NULL ) {
 ADFI_chase_link( ID, &LID, &file_index,  &block_offset, &node, error_return ) ;
 CHECK_ADF_ABORT( *error_return ) ;
 
+	/** The count comes from the file and sizes the caller's ID list.
+	    Every child has a node header in this file, so a count those
+	    headers could not fit in is corrupt. **/
+if( node.num_sub_nodes > 0 ) {
+   cglong_t file_size ;
+   if( node.num_sub_nodes > node.entries_for_sub_nodes ||
+       node.num_sub_nodes > (unsigned int)CG_MAX_INT32 ) {
+      *error_return = SUB_NODE_TABLE_ENTRIES_BAD ;
+      CHECK_ADF_ABORT( *error_return ) ;
+      } /* end if */
+   ADFI_get_file_size( file_index, &file_size, error_return ) ;
+   CHECK_ADF_ABORT( *error_return ) ;
+   if( (cglong_t)node.num_sub_nodes > file_size / NODE_HEADER_SIZE ) {
+      *error_return = SUB_NODE_TABLE_ENTRIES_BAD ;
+      CHECK_ADF_ABORT( *error_return ) ;
+      } /* end if */
+   } /* end if */
+
 	/** Return the number of children **/
-*num_children = node.num_sub_nodes ;
+*num_children = (int)node.num_sub_nodes ;
 } /* end of ADF_Number_of_Children */
 /* end of file ADF_Number_of_Children.c */
 /* file ADF_Put_Dimension_Information.c */
@@ -2611,7 +2676,7 @@ struct DISK_POINTER	block_offset ;
 struct NODE_HEADER	node ;
 struct TOKENIZED_DATA_TYPE
 		tokenized_data_type[ 1 + (ADF_DATA_TYPE_LENGTH + 1)/3 ] ;
-struct	DATA_CHUNK_TABLE_ENTRY	*data_chunk_table ;
+struct	DATA_CHUNK_TABLE_ENTRY	*data_chunk_table = NULL ;
 char	*data_pointer ;
 
 char			file_format, machine_format ;
@@ -2671,17 +2736,20 @@ else if( node.number_of_data_chunks == 1 ) {
    } /* end else if */
 else {
 	/** Allocate memory for the required table space in memory **/
+   ADFI_check_table_size( file_index, node.number_of_data_chunks,
+		DATA_CHUNK_ENTRY_DISK_SIZE, INCOMPLETE_DATA, error_return ) ;
+   CHECK_ADF_ABORT( *error_return ) ;
    data_chunk_table = (struct  DATA_CHUNK_TABLE_ENTRY *)
    malloc( node.number_of_data_chunks * sizeof( *data_chunk_table ) ) ;
    if( data_chunk_table == NULL ) {
       *error_return = MEMORY_ALLOCATION_FAILED ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
       } /* end if */
 
 	/** Read in the table **/
    ADFI_read_data_chunk_table( file_index, &node.data_chunks,
    				data_chunk_table, error_return ) ;
-   CHECK_ADF_ABORT( *error_return ) ;
+   CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 	/** Read data from each entry in the table **/
    bytes_read = 0 ;
@@ -2704,7 +2772,7 @@ else {
       ADFI_read_data_chunk( file_index, &data_chunk_table[i].start,
 		tokenized_data_type, file_bytes, bytes_to_read, 0,
 		bytes_to_read, data_pointer, error_return ) ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 /** note: memory_bytes and file_bytes might be different (e.g., if machine
           is "IEEE_BIG" and file is "CRAY") in which case data pointer advances
@@ -2747,7 +2815,7 @@ struct DISK_POINTER	block_offset ;
 struct NODE_HEADER	node ;
 struct TOKENIZED_DATA_TYPE
 		tokenized_data_type[ 1 + (ADF_DATA_TYPE_LENGTH + 1)/3 ] ;
-struct	DATA_CHUNK_TABLE_ENTRY	*data_chunk_table ;
+struct	DATA_CHUNK_TABLE_ENTRY	*data_chunk_table = NULL ;
 char	*data_pointer ;
 
 char			file_format, machine_format ;
@@ -2813,17 +2881,20 @@ else if( node.number_of_data_chunks == 1 ) {
    } /* end else if */
 else {
 	/** Allocate memory for the required table space in memory **/
+   ADFI_check_table_size( file_index, node.number_of_data_chunks,
+		DATA_CHUNK_ENTRY_DISK_SIZE, INCOMPLETE_DATA, error_return ) ;
+   CHECK_ADF_ABORT( *error_return ) ;
    data_chunk_table = (struct  DATA_CHUNK_TABLE_ENTRY *)
    malloc( node.number_of_data_chunks * sizeof( *data_chunk_table ) ) ;
    if( data_chunk_table == NULL ) {
       *error_return = MEMORY_ALLOCATION_FAILED ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
       } /* end if */
 
 	/** Read in the table **/
    ADFI_read_data_chunk_table( file_index, &node.data_chunks,
    				data_chunk_table, error_return ) ;
-   CHECK_ADF_ABORT( *error_return ) ;
+   CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 	/** Read data from each entry in the table **/
    bytes_read = 0 ;
@@ -2870,7 +2941,7 @@ else {
       ADFI_read_data_chunk( file_index, &data_chunk_table[i].start,
 		tokenized_data_type, file_bytes, chunk_size, start_offset,
 		bytes_to_read, data_pointer, error_return ) ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 /** note: memory_bytes and file_bytes might be different (e.g., if machine
           is "IEEE_BIG" and file is "CRAY") in which case data pointer advances
@@ -3026,17 +3097,20 @@ else if( node.number_of_data_chunks > 1 ) {	/** Multiple data chunks **/
    past_chunk_sizes = 0 ;
    relative_offset = disk_offset * file_bytes ;
         /** Allocate memory for the required table space in memory **/
+   ADFI_check_table_size( file_index, node.number_of_data_chunks,
+		DATA_CHUNK_ENTRY_DISK_SIZE, INCOMPLETE_DATA, error_return ) ;
+   CHECK_ADF_ABORT( *error_return ) ;
    data_chunk_table = (struct  DATA_CHUNK_TABLE_ENTRY *)
 	malloc( node.number_of_data_chunks * sizeof( *data_chunk_table ) ) ;
    if( data_chunk_table == NULL ) {
       *error_return = MEMORY_ALLOCATION_FAILED ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
       } /* end if */
 
 	/** Read in the table **/
    ADFI_read_data_chunk_table( file_index, &node.data_chunks,
                 data_chunk_table, error_return ) ;
-   CHECK_ADF_ABORT( *error_return ) ;
+   CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
    current_chunk_size = (data_chunk_table[ current_chunk ].end.block -
 	data_chunk_table[ current_chunk ].start.block) * DISK_BLOCK_SIZE +
@@ -3064,20 +3138,20 @@ for( disk_elem=0; disk_elem<total_disk_elements; disk_elem++ ) {
 	/** Get the data off of disk **/
       if ( block_offset.offset > DISK_BLOCK_SIZE ) {
         ADFI_adjust_disk_pointer( &block_offset, error_return ) ;
-        CHECK_ADF_ABORT( *error_return ) ;
+        CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
         } /* end if */
 
       if( formats_compare ) {
       /** Read the data off of disk directly **/
          ADFI_read_file( file_index, block_offset.block, block_offset.offset,
             file_bytes, (char *)data, error_return ) ;
-         CHECK_ADF_ABORT( *error_return ) ;
+         CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
       } /* end if */
       else {   /** Read and translate data **/
          ADFI_read_data_translated( file_index, block_offset.block,
             block_offset.offset, tokenized_data_type, file_bytes,
             file_bytes, data, error_return ) ;
-         CHECK_ADF_ABORT( *error_return ) ;
+         CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
       } /* end else */
 
    /** Increment disk pointers, for the special case of one dimensional
@@ -3095,13 +3169,13 @@ for( disk_elem=0; disk_elem<total_disk_elements; disk_elem++ ) {
 		    node.number_of_dimensions, node.dimension_values,
                     s_start, s_end, s_stride, current_disk, &disk_offset,
                     error_return ) ;
-           CHECK_ADF_ABORT( *error_return ) ;
+           CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 	}  /* end else */
 
          block_offset.offset += disk_offset * file_bytes ;
          if ( block_offset.offset > DISK_BLOCK_SIZE ) {
            ADFI_adjust_disk_pointer( &block_offset, error_return ) ;
-           CHECK_ADF_ABORT( *error_return ) ;
+           CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
            } /* end if */
          } /* end if */
       } /* end else if */
@@ -3109,7 +3183,7 @@ for( disk_elem=0; disk_elem<total_disk_elements; disk_elem++ ) {
       while( relative_offset >= past_chunk_sizes + current_chunk_size ) {
 	 if( ++current_chunk >= node.number_of_data_chunks ) {
 	    *error_return = INCOMPLETE_DATA ;
-            CHECK_ADF_ABORT( *error_return ) ;
+            CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 	    } /* end if */
 	 else {
 	    past_chunk_sizes += current_chunk_size ;
@@ -3128,20 +3202,20 @@ for( disk_elem=0; disk_elem<total_disk_elements; disk_elem++ ) {
 		(relative_offset - past_chunk_sizes) ;
       if ( relative_block.offset > DISK_BLOCK_SIZE ) {
         ADFI_adjust_disk_pointer( &relative_block, error_return ) ;
-        CHECK_ADF_ABORT( *error_return ) ;
+        CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
       }
 
       if( formats_compare ) {
       /** Read the data off of disk directly **/
       ADFI_read_file( file_index, relative_block.block, relative_block.offset,
             file_bytes, (char *)data, error_return ) ;
-         CHECK_ADF_ABORT( *error_return ) ;
+         CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
       } /* end if */
       else {   /** Read and translate data **/
          ADFI_read_data_translated( file_index, relative_block.block,
             relative_block.offset, tokenized_data_type, file_bytes,
             file_bytes, data, error_return ) ;
-         CHECK_ADF_ABORT( *error_return ) ;
+         CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
       } /* end else */
 
 	/** Increment disk pointers **/
@@ -3156,7 +3230,7 @@ for( disk_elem=0; disk_elem<total_disk_elements; disk_elem++ ) {
 		node.number_of_dimensions, node.dimension_values,
                 s_start, s_end, s_stride, current_disk, &disk_offset,
                 error_return ) ;
-           CHECK_ADF_ABORT( *error_return ) ;
+           CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 	}  /* end else */
 
          relative_offset += disk_offset * file_bytes ;
@@ -3175,7 +3249,7 @@ for( disk_elem=0; disk_elem<total_disk_elements; disk_elem++ ) {
 		(unsigned int)m_num_dims, memory_dims,
 		m_start, m_end, m_stride,
                 current_memory, &memory_offset, error_return ) ;
-       CHECK_ADF_ABORT( *error_return ) ;
+       CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
      } /* end else */
 
 	/** Adjust data pointer **/
@@ -3293,7 +3367,7 @@ struct DISK_POINTER	block_offset, new_block_offset, dct_block_offset ;
 struct NODE_HEADER	node ;
 struct TOKENIZED_DATA_TYPE
 		tokenized_data_type[ 1 + (ADF_DATA_TYPE_LENGTH + 1)/3 ] ;
-struct DATA_CHUNK_TABLE_ENTRY	data_chunk_entry_table[2], *data_chunk_table ;
+struct DATA_CHUNK_TABLE_ENTRY	data_chunk_entry_table[2], *data_chunk_table = NULL ;
 int			file_bytes, memory_bytes ;
 cglong_t			total_bytes, current_bytes ;
 int			i, j ;
@@ -3447,18 +3521,21 @@ else { /** Multiple data chunks **/
 	/** Allocate memory for the data-chunk-table, with an additional
 	    entry in case we need to grow it
 	**/
+         ADFI_check_table_size( file_index, node.number_of_data_chunks,
+         	DATA_CHUNK_ENTRY_DISK_SIZE, INCOMPLETE_DATA, error_return ) ;
+         CHECK_ADF_ABORT( *error_return ) ;
          data_chunk_table = (struct  DATA_CHUNK_TABLE_ENTRY *)
 	    malloc( (node.number_of_data_chunks + 1 ) *
 					sizeof( *data_chunk_table ) ) ;
          if( data_chunk_table == NULL ) {
             *error_return = MEMORY_ALLOCATION_FAILED ;
-            CHECK_ADF_ABORT( *error_return ) ;
+            CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
             } /* end if */
 
 	/** Read in the table **/
 	 ADFI_read_data_chunk_table( file_index, &node.data_chunks,
                 data_chunk_table, error_return ) ;
-         CHECK_ADF_ABORT( *error_return ) ;
+         CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 	/** looping on the data-chunks, write the size of the current chunk **/
 	 for( i=0; i<(int)node.number_of_data_chunks; i++ ) {
@@ -3472,7 +3549,7 @@ else { /** Multiple data chunks **/
             ADFI_write_data_chunk( file_index, &data_chunk_table[i].start,
 		 tokenized_data_type, file_bytes, current_bytes, 0,
 		 current_bytes, data, error_return ) ;
-            CHECK_ADF_ABORT( *error_return ) ;
+            CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 /** note: memory_bytes and file_bytes might be different (e.g., if machine
           is "IEEE_BIG" and file is "CRAY") in which case data pointer advances
@@ -3495,7 +3572,7 @@ else { /** Multiple data chunks **/
 			total_bytes,
 		      &data_chunk_table[ node.number_of_data_chunks ].start,
 			error_return ) ;
-            CHECK_ADF_ABORT( *error_return ) ;
+            CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 	    data_chunk_table[ node.number_of_data_chunks ].end.block =
 	    	data_chunk_table[ node.number_of_data_chunks ].start.block ;
@@ -3505,27 +3582,27 @@ else { /** Multiple data chunks **/
    	    ADFI_adjust_disk_pointer(
 		&data_chunk_table[ node.number_of_data_chunks ].end,
 			error_return ) ;
-   	    CHECK_ADF_ABORT( *error_return ) ;
+   	    CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 		/** allocate space for the new data-chunk-entry-table **/
       	    ADFI_file_malloc( file_index, 2 * TAG_SIZE +
 		(2 * (node.number_of_data_chunks + 1) + 1) * DISK_POINTER_SIZE,
 		&dct_block_offset, error_return ) ;
-      	    CHECK_ADF_ABORT( *error_return ) ;
+      	    CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
             ADFI_write_data_chunk_table( file_index, &dct_block_offset,
 		node.number_of_data_chunks+1, data_chunk_table, error_return ) ;
-      	    CHECK_ADF_ABORT( *error_return ) ;
+      	    CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
             ADFI_write_data_chunk( file_index,
 		&data_chunk_table[node.number_of_data_chunks ].start,
 		tokenized_data_type, file_bytes, total_bytes, 0,
 		total_bytes, data, error_return ) ;
-            CHECK_ADF_ABORT( *error_return ) ;
+            CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 		/** Free the old data-chunk-table **/
 	    ADFI_file_free( file_index, &node.data_chunks, 0, error_return ) ;
-            CHECK_ADF_ABORT( *error_return ) ;
+            CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 		/** Update node header with number of data-chunks++ and the
 			pointer to the data-chunk-table **/
@@ -3534,7 +3611,7 @@ else { /** Multiple data chunks **/
       	    node.data_chunks.offset = dct_block_offset.offset ;
       	    ADFI_write_node_header( file_index, &block_offset, &node,
 				error_return ) ;
-      	    CHECK_ADF_ABORT( *error_return ) ;
+      	    CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 	    } /* end if */
 	 free( data_chunk_table ) ;
    } /* end else */
@@ -3572,7 +3649,7 @@ struct DISK_POINTER	block_offset, new_block_offset, dct_block_offset ;
 struct NODE_HEADER	node ;
 struct TOKENIZED_DATA_TYPE
         tokenized_data_type[ 1 + (ADF_DATA_TYPE_LENGTH + 1)/3 ] ;
-struct DATA_CHUNK_TABLE_ENTRY  data_chunk_entry_table[2], *data_chunk_table ;
+struct DATA_CHUNK_TABLE_ENTRY  data_chunk_entry_table[2], *data_chunk_table = NULL ;
 
 char        file_format, machine_format ;
 int         file_bytes, memory_bytes ;
@@ -3753,18 +3830,21 @@ else { /** Multiple data chunks **/
     /** Allocate memory for the data-chunk-table, with an additional
 	    entry in case we need to grow it
     **/
+         ADFI_check_table_size( file_index, node.number_of_data_chunks,
+         	DATA_CHUNK_ENTRY_DISK_SIZE, INCOMPLETE_DATA, error_return ) ;
+         CHECK_ADF_ABORT( *error_return ) ;
          data_chunk_table = (struct  DATA_CHUNK_TABLE_ENTRY *)
 	    malloc( (node.number_of_data_chunks + 1 ) *
 					sizeof( *data_chunk_table ) ) ;
          if( data_chunk_table == NULL ) {
             *error_return = MEMORY_ALLOCATION_FAILED ;
-            CHECK_ADF_ABORT( *error_return ) ;
+            CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
             } /* end if */
 
     /** Read in the table **/
 	 ADFI_read_data_chunk_table( file_index, &node.data_chunks,
                 data_chunk_table, error_return ) ;
-         CHECK_ADF_ABORT( *error_return ) ;
+         CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
     /** looping on the data-chunks, write the size of the current chunk **/
         chunk_end_byte = 0 ;
@@ -3801,7 +3881,7 @@ else { /** Multiple data chunks **/
             ADFI_write_data_chunk( file_index, &data_chunk_table[i].start,
 		 tokenized_data_type, file_bytes, chunk_size, start_offset,
 		 bytes_to_write, data, error_return ) ;
-            CHECK_ADF_ABORT( *error_return ) ;
+            CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 /** note: memory_bytes and file_bytes might be different (e.g., if machine
           is "IEEE_BIG" and file is "CRAY") in which case data pointer advances
@@ -3822,7 +3902,7 @@ else { /** Multiple data chunks **/
 			total_bytes,
 		      &data_chunk_table[ node.number_of_data_chunks ].start,
 			error_return ) ;
-            CHECK_ADF_ABORT( *error_return ) ;
+            CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 	    data_chunk_table[ node.number_of_data_chunks ].end.block =
 	    	data_chunk_table[ node.number_of_data_chunks ].start.block ;
@@ -3832,17 +3912,17 @@ else { /** Multiple data chunks **/
    	    ADFI_adjust_disk_pointer(
 		&data_chunk_table[ node.number_of_data_chunks ].end,
 			error_return ) ;
-   	    CHECK_ADF_ABORT( *error_return ) ;
+   	    CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
         /** allocate space for the new data-chunk-entry-table **/
       	    ADFI_file_malloc( file_index, 2 * TAG_SIZE +
 		(2 * (node.number_of_data_chunks + 1) + 1) * DISK_POINTER_SIZE,
 		&dct_block_offset, error_return ) ;
-      	    CHECK_ADF_ABORT( *error_return ) ;
+      	    CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
             ADFI_write_data_chunk_table( file_index, &dct_block_offset,
 		node.number_of_data_chunks+1, data_chunk_table, error_return ) ;
-      	    CHECK_ADF_ABORT( *error_return ) ;
+      	    CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
             if ( bytes_written < block_bytes ) {
 	       bytes_to_write = block_bytes - bytes_written ;
@@ -3852,19 +3932,19 @@ else { /** Multiple data chunks **/
 		   tokenized_data_type, file_bytes,
 		   total_bytes, start_offset, bytes_to_write,
 		   data, error_return ) ;
-               CHECK_ADF_ABORT( *error_return ) ;
+               CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 	       } /* end if */
             else {
                ADFI_write_data_chunk( file_index,
            &data_chunk_table[node.number_of_data_chunks ].start,
            tokenized_data_type, file_bytes, total_bytes, 0,
            total_bytes, NULL, error_return ) ;
-               CHECK_ADF_ABORT( *error_return ) ;
+               CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
             } /* end else */
 
         /** Free the old data-chunk-table **/
 	    ADFI_file_free( file_index, &node.data_chunks, 0, error_return ) ;
-            CHECK_ADF_ABORT( *error_return ) ;
+            CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
         /** Update node header with number of data-chunks++ and the
 			pointer to the data-chunk-table **/
@@ -3873,7 +3953,7 @@ else { /** Multiple data chunks **/
       	    node.data_chunks.offset = dct_block_offset.offset ;
       	    ADFI_write_node_header( file_index, &block_offset, &node,
 				error_return ) ;
-      	    CHECK_ADF_ABORT( *error_return ) ;
+      	    CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 	    } /* end if */
 	 free( data_chunk_table ) ;
    } /* end else */
@@ -3925,7 +4005,7 @@ struct DISK_POINTER block_offset, dct_block_offset, relative_block ;
 struct DISK_POINTER data_start, new_block_offset ;
 struct DISK_POINTER chunk_start, end_of_chunk_tag ;
 struct NODE_HEADER  node ;
-struct DATA_CHUNK_TABLE_ENTRY   *data_chunk_table ;
+struct DATA_CHUNK_TABLE_ENTRY   *data_chunk_table = NULL ;
 struct TOKENIZED_DATA_TYPE
               tokenized_data_type[ 1 + (ADF_DATA_TYPE_LENGTH + 1)/3 ] ;
 cglong_t      current_disk[ADF_MAX_DIMENSIONS] ;
@@ -4056,7 +4136,7 @@ else if( node.number_of_data_chunks == 1 ) {
 					sizeof( *data_chunk_table ) ) ;
       if( data_chunk_table == NULL ) {
          *error_return = MEMORY_ALLOCATION_FAILED ;
-         CHECK_ADF_ABORT( *error_return ) ;
+         CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
          } /* end if */
 
 	/** Allocate a second data chunk **/
@@ -4064,18 +4144,18 @@ else if( node.number_of_data_chunks == 1 ) {
       ADFI_file_malloc( file_index,
 		total_bytes + TAG_SIZE + TAG_SIZE + DISK_POINTER_SIZE,
 		&new_block_offset, error_return ) ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 	/** Initialize the new data with zeros **/
       ADFI_write_data_chunk( file_index, &new_block_offset,
 		tokenized_data_type, file_bytes, total_bytes, 0,
 		total_bytes, 0L, error_return ) ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 	/** Allocate a data-chunk-table for two entries **/
       ADFI_file_malloc( file_index, 2 * TAG_SIZE + 5 * DISK_POINTER_SIZE,
 		&dct_block_offset, error_return ) ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 	/** Write data-chunk-table to disk **/
       data_chunk_table[0].start.block = node.data_chunks.block ;
@@ -4083,23 +4163,23 @@ else if( node.number_of_data_chunks == 1 ) {
       chunk_start.block = node.data_chunks.block ;
       chunk_start.offset = node.data_chunks.offset + TAG_SIZE ;
       ADFI_adjust_disk_pointer( &chunk_start, error_return ) ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 	   /** get the size of the data_chunk for the table end pointer **/
       ADFI_read_disk_pointer_from_disk( file_index,
 		chunk_start.block, chunk_start.offset,
 		&data_chunk_table[0].end, error_return ) ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
       data_chunk_table[1].start.block = new_block_offset.block ;
       data_chunk_table[1].start.offset = new_block_offset.offset ;
       chunk_start.block = new_block_offset.block ;
       chunk_start.offset = new_block_offset.offset + TAG_SIZE ;
       ADFI_adjust_disk_pointer( &chunk_start, error_return ) ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 	   /** get the size of the data_chunk for the table end pointer **/
       ADFI_read_disk_pointer_from_disk( file_index,
 		chunk_start.block, chunk_start.offset,
 		&data_chunk_table[1].end, error_return ) ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
       ADFI_write_data_chunk_table( file_index, &dct_block_offset,
 		2, data_chunk_table, error_return ) ;
 
@@ -4109,24 +4189,27 @@ else if( node.number_of_data_chunks == 1 ) {
       node.data_chunks.offset = dct_block_offset.offset ;
       node.number_of_data_chunks = 2 ;
       ADFI_write_node_header( file_index, &block_offset, &node, error_return ) ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
       } /* end if */
    } /* end else if */
 else { /** Multiple data chunks, check to see if we need to add one mode **/
 	/** Allocate memory for the data-chunk-table, with an additional
 	    entry in case we need to grow it **/
+   ADFI_check_table_size( file_index, node.number_of_data_chunks,
+   	DATA_CHUNK_ENTRY_DISK_SIZE, INCOMPLETE_DATA, error_return ) ;
+   CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
    data_chunk_table = (struct  DATA_CHUNK_TABLE_ENTRY *)
 	    malloc( (node.number_of_data_chunks + 1 ) *
 					sizeof( *data_chunk_table ) ) ;
    if( data_chunk_table == NULL ) {
       *error_return = MEMORY_ALLOCATION_FAILED ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
       } /* end if */
 
 	/** Read in the table **/
    ADFI_read_data_chunk_table( file_index, &node.data_chunks,
                 data_chunk_table, error_return ) ;
-   CHECK_ADF_ABORT( *error_return ) ;
+   CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 	/** looping on the data-chunks, look at the size of the chunks **/
    for( i=0; i<(int)node.number_of_data_chunks; i++ ) {
@@ -4149,7 +4232,7 @@ else { /** Multiple data chunks, check to see if we need to add one mode **/
       ADFI_file_malloc( file_index, 2 * TAG_SIZE + DISK_POINTER_SIZE +
 	total_bytes, &data_chunk_table[ node.number_of_data_chunks ].start,
 			error_return ) ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
       data_chunk_table[ node.number_of_data_chunks ].end.block =
 	    	data_chunk_table[ node.number_of_data_chunks ].start.block ;
@@ -4158,27 +4241,27 @@ else { /** Multiple data chunks, check to see if we need to add one mode **/
 		TAG_SIZE + DISK_POINTER_SIZE + total_bytes ;
       ADFI_adjust_disk_pointer(
 	   &data_chunk_table[ node.number_of_data_chunks ].end, error_return ) ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 		/** allocate space for the new data-chunk-entry-table **/
       ADFI_file_malloc( file_index, 2 * TAG_SIZE +
 		(2 * (node.number_of_data_chunks + 1) + 1) * DISK_POINTER_SIZE,
 		&dct_block_offset, error_return ) ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
       ADFI_write_data_chunk_table( file_index, &dct_block_offset,
 		node.number_of_data_chunks+1, data_chunk_table, error_return ) ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 	/** Initialize the new data chunk to zeros **/
       ADFI_write_data_chunk( file_index,
   	        &data_chunk_table[node.number_of_data_chunks ].start,
 	        tokenized_data_type, file_bytes, total_bytes, 0,
 	        total_bytes, 0L, error_return ) ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 		/** Free the old data-chunk-table **/
       ADFI_file_free( file_index, &node.data_chunks, 0, error_return ) ;
-            CHECK_ADF_ABORT( *error_return ) ;
+            CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 		/** Update node header with number of data-chunks++ and the
 			pointer to the data-chunk-table **/
@@ -4187,7 +4270,7 @@ else { /** Multiple data chunks, check to see if we need to add one mode **/
       node.data_chunks.offset = dct_block_offset.offset ;
       ADFI_write_node_header( file_index, &block_offset, &node,
 				error_return ) ;
-      CHECK_ADF_ABORT( *error_return ) ;
+      CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
       } /* end if */
    } /* end else */
 
@@ -4198,7 +4281,7 @@ if( node.number_of_data_chunks == 1 ) {
    block_offset.offset = node.data_chunks.offset + TAG_SIZE +
 	DISK_POINTER_SIZE + disk_offset * file_bytes ;
    ADFI_adjust_disk_pointer( &block_offset, error_return ) ;
-   CHECK_ADF_ABORT( *error_return ) ;
+   CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 
 	/** Setup initial indexing **/
    for( i=0; i<(int)node.number_of_dimensions; i++ )
@@ -4214,7 +4297,7 @@ if( node.number_of_data_chunks == 1 ) {
 	/** Put the data to disk **/
       if ( block_offset.offset > DISK_BLOCK_SIZE ) {
         ADFI_adjust_disk_pointer( &block_offset, error_return ) ;
-        CHECK_ADF_ABORT( *error_return ) ;
+        CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
       }
 
    /** Here is where we need to check for spanning multiple data-chunks **/
@@ -4223,13 +4306,13 @@ if( node.number_of_data_chunks == 1 ) {
       if( formats_compare ) {  /* directly */
          ADFI_write_file( file_index, block_offset.block, block_offset.offset,
                file_bytes, (char *)data, error_return ) ;
-         CHECK_ADF_ABORT( *error_return ) ;
+         CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
       } /* end if */
       else {                   /* translated */
          ADFI_write_data_translated( file_index, block_offset.block,
                block_offset.offset, tokenized_data_type, file_bytes,
                file_bytes, (char *)data, error_return ) ;
-         CHECK_ADF_ABORT( *error_return ) ;
+         CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
       } /* end else */
 
    /** Increment disk/memory pointers, for the special case of one dimensional
@@ -4247,7 +4330,7 @@ if( node.number_of_data_chunks == 1 ) {
 		    node.number_of_dimensions, node.dimension_values,
                     s_start, s_end, s_stride, current_disk, &disk_offset,
                     error_return ) ;
-           CHECK_ADF_ABORT( *error_return ) ;
+           CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 	} /* end else */
 
         if ( m_num_dims == 1 ) {
@@ -4260,13 +4343,13 @@ if( node.number_of_data_chunks == 1 ) {
 	        (unsigned int)m_num_dims, memory_dims,
 		m_start, m_end, m_stride,
                 current_memory, &memory_offset, error_return ) ;
-           CHECK_ADF_ABORT( *error_return ) ;
+           CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 	} /* end else */
 
          block_offset.offset += disk_offset * file_bytes ;
          if ( block_offset.offset > DISK_BLOCK_SIZE ) {
            ADFI_adjust_disk_pointer( &block_offset, error_return ) ;
-           CHECK_ADF_ABORT( *error_return ) ;
+           CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
            } /* end if */
 
 		/** Adjust data pointer **/
@@ -4299,7 +4382,7 @@ else {
       while( relative_offset >= past_chunk_sizes + current_chunk_size ) {
 	 if( ++current_chunk >= node.number_of_data_chunks ) {
 	    *error_return = INCOMPLETE_DATA ;
-            CHECK_ADF_ABORT( *error_return ) ;
+            CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 	    } /* end if */
 	 else {
 	    past_chunk_sizes += current_chunk_size ;
@@ -4318,7 +4401,7 @@ else {
 		(relative_offset - past_chunk_sizes) ;
       if ( relative_block.offset > DISK_BLOCK_SIZE ) {
         ADFI_adjust_disk_pointer( &relative_block, error_return ) ;
-        CHECK_ADF_ABORT( *error_return ) ;
+        CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
         } /* end if */
 
 			/** Put the data out to disk **/
@@ -4326,13 +4409,13 @@ else {
          ADFI_write_file( file_index,
                relative_block.block, relative_block.offset,
                file_bytes, (char *)data, error_return ) ;
-         CHECK_ADF_ABORT( *error_return ) ;
+         CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
       } /* end if */
       else {                   /* translated */
          ADFI_write_data_translated( file_index, relative_block.block,
                relative_block.offset, tokenized_data_type, file_bytes,
                file_bytes, (char *)data, error_return ) ;
-         CHECK_ADF_ABORT( *error_return ) ;
+         CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
       } /* end if */
 
 	/** Increment disk and memory pointers **/
@@ -4347,7 +4430,7 @@ else {
 		node.number_of_dimensions, node.dimension_values,
                 s_start, s_end, s_stride, current_disk, &disk_offset,
                 error_return ) ;
-          CHECK_ADF_ABORT( *error_return ) ;
+          CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 	}  /* end else */
 
         relative_offset += disk_offset * file_bytes ;
@@ -4362,7 +4445,7 @@ else {
 		(unsigned int)m_num_dims, memory_dims,
 		m_start, m_end, m_stride,
                 current_memory, &memory_offset, error_return ) ;
-          CHECK_ADF_ABORT( *error_return ) ;
+          CHECK_ADF_ABORT_FREE( *error_return, data_chunk_table ) ;
 	}  /* end else */
 
 		/** Adjust data pointer **/
