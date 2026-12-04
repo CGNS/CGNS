@@ -344,7 +344,10 @@ static int expect_open_error(const char *fname, const char *what)
 }
 
 /* The descriptor text claims 2^40 characters; the node's dimensions are
-   set without writing any data. */
+   set without writing any data. ADF only: in HDF5, setting the dimensions
+   allocates the dataset's full contiguous storage, so the claim is true
+   there (and would create a 1 TiB sparse file); the HDF5 counterparts
+   are the unwritten-dataset and extent-overflow cases. */
 static int case_descr_huge_dims(const char *fname, int file_type)
 {
     int cgio, ier;
@@ -364,8 +367,8 @@ static int case_descr_huge_dims(const char *fname, int file_type)
 }
 
 /* The descriptor text claims 65 MiB, little enough to allocate, with
-   only 12 characters stored. ADF bounds it by the file size and HDF5
-   by the storage it allocated. */
+   only 12 characters stored. ADF only: in HDF5, setting the dimensions
+   allocates the full storage, so the file genuinely holds 65 MiB. */
 static int case_descr_dims_exceed_file(const char *fname, int file_type)
 {
     int cgio, ier;
@@ -562,9 +565,9 @@ int main(int argc, char *argv[])
                                                                   FORMAT_ALL},
         {"Zone_t with unsupported type",    case_zone_unsupported_type,
                                                                   FORMAT_ALL},
-        {"descriptor of 2^40 characters",   case_descr_huge_dims, FORMAT_ALL},
+        {"descriptor of 2^40 characters",   case_descr_huge_dims, FORMAT_ADF},
         {"descriptor larger than the file", case_descr_dims_exceed_file,
-                                                                  FORMAT_ALL},
+                                                                  FORMAT_ADF},
         {"ADF child count 2^31-1",          case_adf_child_count, FORMAT_ADF},
 #if CG_BUILD_HDF5
         {"unwritten 2^50-element dataset",  case_hdf5_unwritten_huge,
