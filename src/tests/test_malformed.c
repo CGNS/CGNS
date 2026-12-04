@@ -299,6 +299,244 @@ static int case_rank_over_max(const char *fname, int file_type)
 #endif
 
 /* ---------------------------------------------------------------------
+ * Sizes claimed by the file that it does not hold
+ *
+ * cg_open allocates node data from the node's dimensions before reading
+ * it. A file claiming a huge array used to make cgi_malloc call exit(1)
+ * when calloc failed, ending the application. The claim must be checked
+ * against what the file stores, and cg_open must return an error.
+ * ------------------------------------------------------------------- */
+
+#define DESCR_PATH "/Base/Note"
+
+/* The base file plus a Descriptor_t, whose text cg_open reads. */
+static int write_descr_file(const char *fname, int file_type)
+{
+    int fn;
+
+    if (write_base_file(fname, file_type)) return 1;
+    if (cg_open(fname, CG_MODE_MODIFY, &fn) ||
+        cg_goto(fn, 1, "end") ||
+        cg_descriptor_write("Note", "a short note") ||
+        cg_close(fn)) {
+        fprintf(stderr, "  cannot add descriptor: %s\n", cg_get_error());
+        return 1;
+    }
+    return 0;
+}
+
+/* Expect cg_open to fail with an error message. */
+static int expect_open_error(const char *fname, const char *what)
+{
+    int fn;
+
+    if (cg_open(fname, CG_MODE_READ, &fn) == CG_OK) {
+        cg_close(fn);
+        fprintf(stderr, "  FAILED: cg_open accepted %s\n", what);
+        return 1;
+    }
+    if (cg_get_error()[0] == '\0') {
+        fprintf(stderr, "  FAILED: cg_open rejected %s without a message\n",
+                what);
+        return 1;
+    }
+    return 0;
+}
+
+/* The descriptor text claims 2^40 characters; the node's dimensions are
+   set without writing any data. */
+static int case_descr_huge_dims(const char *fname, int file_type)
+{
+    int cgio, ier;
+    double id;
+    cgsize_t dims[1];
+
+    if (sizeof(cgsize_t) < 8) return 0;  /* not expressible */
+    dims[0] = (cgsize_t)((cglong_t)1 << 40);
+    if (write_descr_file(fname, file_type)) return 1;
+    if (open_node(fname, CGIO_MODE_MODIFY, DESCR_PATH, &cgio, &id))
+        FAIL("cannot open descriptor node");
+    ier = cgio_set_dimensions(cgio, id, "C1", 1, dims);
+    cgio_close_file(cgio);
+    if (ier) FAIL("cannot set descriptor dimensions");
+
+    return expect_open_error(fname, "a descriptor of 2^40 characters");
+}
+
+/* The descriptor text claims 65 MiB, little enough to allocate, with
+   only 12 characters stored. ADF bounds it by the file size and HDF5
+   by the storage it allocated. */
+static int case_descr_dims_exceed_file(const char *fname, int file_type)
+{
+    int cgio, ier;
+    double id;
+    cgsize_t dims[2] = {64 * 1024 + 1, 1024};
+
+    if (write_descr_file(fname, file_type)) return 1;
+    if (open_node(fname, CGIO_MODE_MODIFY, DESCR_PATH, &cgio, &id))
+        FAIL("cannot open descriptor node");
+    ier = cgio_set_dimensions(cgio, id, "C1", 2, dims);
+    cgio_close_file(cgio);
+    if (ier) FAIL("cannot set descriptor dimensions");
+
+    return expect_open_error(fname, "a descriptor larger than the file");
+}
+
+/* ZoneBC's parent claims 2^31-1 children. The ADF node header stores the
+   child count and the size of the child table as 8 hex digits each,
+   straight after the node's name and label; overwrite both. The file
+   holds a handful of node headers, so the count must be rejected
+   before an array of that many child IDs is allocated. */
+static int case_adf_child_count(const char *fname, int file_type)
+{
+    char name[33 + 32], *buf, *p;
+    long size;
+    size_t n;
+    FILE *fp;
+    int found = 0;
+
+    (void)file_type;
+    if (write_base_file(fname, CG_FILE_ADF)) return 1;
+    snprintf(name, sizeof(name), "%-32s%-32s", "ZoneBC", "ZoneBC_t");
+
+    if ((fp = fopen(fname, "r+b")) == NULL) FAIL("cannot open %s", fname);
+    fseek(fp, 0, SEEK_END);
+    size = ftell(fp);
+    buf = (char *)malloc((size_t)size);
+    fseek(fp, 0, SEEK_SET);
+    if (buf == NULL || fread(buf, 1, (size_t)size, fp) != (size_t)size) {
+        free(buf);
+        fclose(fp);
+        FAIL("cannot read %s", fname);
+    }
+    for (p = buf; p + 4 + 64 + 16 <= buf + size; p++) {
+        if (memcmp(p, "NoDe", 4) == 0 && memcmp(p + 4, name, 64) == 0) {
+            n = (size_t)(p - buf) + 4 + 64;
+            fseek(fp, (long)n, SEEK_SET);
+            fwrite("7FFFFFFF7FFFFFFF", 1, 16, fp);
+            found = 1;
+            break;
+        }
+    }
+    free(buf);
+    fclose(fp);
+    if (!found) FAIL("ZoneBC node header not found");
+
+    return expect_open_error(fname, "a node claiming 2^31-1 children");
+}
+
+#if CG_BUILD_HDF5
+/* Replace the descriptor's dataset with an unwritten chunked one of the
+   given extent, so the file stores no data for it at all. */
+static int replace_descr_dataset(const char *fname, int rank,
+                                 const hsize_t *extent)
+{
+    hid_t fid, sid, pid, did;
+    hsize_t chunk[3] = {1024, 1, 1};
+
+    if ((fid = H5Fopen(fname, H5F_ACC_RDWR, H5P_DEFAULT)) < 0) return 1;
+    if (H5Ldelete(fid, DESCR_PATH "/ data", H5P_DEFAULT) < 0) {
+        H5Fclose(fid);
+        return 1;
+    }
+    sid = H5Screate_simple(rank, extent, NULL);
+    pid = H5Pcreate(H5P_DATASET_CREATE);
+    H5Pset_chunk(pid, rank, chunk);
+    did = H5Dcreate2(fid, DESCR_PATH "/ data", H5T_NATIVE_CHAR, sid,
+                     H5P_DEFAULT, pid, H5P_DEFAULT);
+    H5Pclose(pid);
+    H5Sclose(sid);
+    if (did < 0) {
+        H5Fclose(fid);
+        return 1;
+    }
+    H5Dclose(did);
+    H5Fclose(fid);
+    return 0;
+}
+
+/* A chunked dataset of 2^50 characters with no chunks written. HDF5
+   would read it as fill values, so only the storage check stops it. */
+static int case_hdf5_unwritten_huge(const char *fname, int file_type)
+{
+    hsize_t extent[1] = {(hsize_t)1 << 50};
+
+    if (sizeof(cgsize_t) < 8) return 0;
+    if (write_descr_file(fname, file_type)) return 1;
+    if (replace_descr_dataset(fname, 1, extent))
+        FAIL("cannot replace descriptor dataset");
+    return expect_open_error(fname, "an unwritten 2^50-element dataset");
+}
+
+/* Three extents whose product overflows 64 bits. */
+static int case_hdf5_extent_overflow(const char *fname, int file_type)
+{
+    hsize_t extent[3] = {(hsize_t)1 << 30, (hsize_t)1 << 20,
+                         (hsize_t)1 << 20};
+
+    if (write_descr_file(fname, file_type)) return 1;
+    /* HDF5 may itself refuse a dataspace this large; that is a pass */
+    if (replace_descr_dataset(fname, 3, extent)) return 0;
+    return expect_open_error(fname, "dataset extents overflowing 64 bits");
+}
+#endif
+
+/* A file cut short at several points. Each copy must either fail to
+   open or open and fail (or succeed) reading coordinates, without
+   touching memory it should not; sanitizer builds check the latter. */
+static int case_truncated(const char *fname, int file_type)
+{
+    int fn, B = 1, Z = 1, C, cut, i;
+    cgsize_t size[9] = {20, 20, 20, 19, 19, 19, 0, 0, 0};
+    cgsize_t rmin[3] = {1, 1, 1}, rmax[3] = {20, 20, 20};
+    static double xyz[20 * 20 * 20];
+    static const char *cname[3] = {"CoordinateX", "CoordinateY",
+                                   "CoordinateZ"};
+    char *buf;
+    long fsize;
+    FILE *fp;
+
+    for (i = 0; i < 20 * 20 * 20; i++) xyz[i] = (double)i;
+    if (cg_set_file_type(file_type) ||
+        cg_open(fname, CG_MODE_WRITE, &fn) ||
+        cg_base_write(fn, "Base", 3, 3, &B) ||
+        cg_zone_write(fn, B, "Zone", size, CGNS_ENUMV(Structured), &Z) ||
+        cg_coord_write(fn, B, Z, CGNS_ENUMV(RealDouble), cname[0], xyz, &C) ||
+        cg_coord_write(fn, B, Z, CGNS_ENUMV(RealDouble), cname[1], xyz, &C) ||
+        cg_coord_write(fn, B, Z, CGNS_ENUMV(RealDouble), cname[2], xyz, &C) ||
+        cg_close(fn))
+        FAIL("cannot create %s: %s", fname, cg_get_error());
+
+    if ((fp = fopen(fname, "rb")) == NULL) FAIL("cannot open %s", fname);
+    fseek(fp, 0, SEEK_END);
+    fsize = ftell(fp);
+    buf = (char *)malloc((size_t)fsize);
+    fseek(fp, 0, SEEK_SET);
+    if (buf == NULL || fread(buf, 1, (size_t)fsize, fp) != (size_t)fsize) {
+        free(buf);
+        fclose(fp);
+        FAIL("cannot read %s", fname);
+    }
+    fclose(fp);
+
+    for (cut = 1; cut < 16; cut++) {
+        if ((fp = fopen(fname, "wb")) == NULL) {
+            free(buf);
+            FAIL("cannot rewrite %s", fname);
+        }
+        fwrite(buf, 1, (size_t)(fsize * cut / 16), fp);
+        fclose(fp);
+        if (cg_open(fname, CG_MODE_READ, &fn) != CG_OK) continue;
+        for (C = 0; C < 3; C++)
+            (void)cg_coord_read(fn, 1, 1, cname[C], CGNS_ENUMV(RealDouble),
+                                rmin, rmax, xyz);
+        cg_close(fn);
+    }
+    free(buf);
+    return 0;
+}
+
+/* ---------------------------------------------------------------------
  * Driver
  * ------------------------------------------------------------------- */
 
@@ -324,6 +562,17 @@ int main(int argc, char *argv[])
                                                                   FORMAT_ALL},
         {"Zone_t with unsupported type",    case_zone_unsupported_type,
                                                                   FORMAT_ALL},
+        {"descriptor of 2^40 characters",   case_descr_huge_dims, FORMAT_ALL},
+        {"descriptor larger than the file", case_descr_dims_exceed_file,
+                                                                  FORMAT_ALL},
+        {"ADF child count 2^31-1",          case_adf_child_count, FORMAT_ADF},
+#if CG_BUILD_HDF5
+        {"unwritten 2^50-element dataset",  case_hdf5_unwritten_huge,
+                                                                  FORMAT_HDF5},
+        {"extents overflowing 64 bits",     case_hdf5_extent_overflow,
+                                                                  FORMAT_HDF5},
+#endif
+        {"truncated file",                  case_truncated,       FORMAT_ALL},
     };
     static const struct { int flag, type; const char *name; } formats[] = {
         {FORMAT_ADF,  CG_FILE_ADF,  "adf"},
