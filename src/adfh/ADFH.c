@@ -3055,6 +3055,18 @@ void ADFH_Get_Data_Bound(const double id, cglong_t *max_bytes, int *err)
     return;
   }
   stored = H5Dget_storage_size(did);
+  /* Storage cannot exceed the file holding it: a dataset whose recorded
+     storage runs past the end of the file is inconsistent, so bound it
+     by the file size rather than trusting the recorded extent. */
+  {
+    hid_t fid = H5Iget_file_id(did);
+    hsize_t fsize = 0;
+    if (fid >= 0) {
+      if (H5Fget_filesize(fid, &fsize) >= 0 && stored > fsize)
+        stored = fsize;
+      H5Fclose(fid);
+    }
+  }
   if ((pid = H5Dget_create_plist(did)) < 0) {
     unbounded = 1;
   }
