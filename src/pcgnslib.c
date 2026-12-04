@@ -1639,6 +1639,7 @@ int cgp_parent_data_write(int fn, int B, int Z, int S,
         memset(section->parelem, 0, sizeof(cgns_array));
     } else {
         section->parelem = CGNS_NEW(cgns_array, 1);
+        if (section->parelem == NULL) return CG_ERROR;
     }
 
     /* ParentElements array must be sized to full section range */
@@ -1665,6 +1666,7 @@ int cgp_parent_data_write(int fn, int B, int Z, int S,
         memset(section->parface, 0, sizeof(cgns_array));
     } else {
         section->parface = CGNS_NEW(cgns_array, 1);
+        if (section->parface == NULL) return CG_ERROR;
     }
 
     strcpy(section->parface->data_type, CG_SIZE_DATATYPE);
@@ -1835,6 +1837,7 @@ int cgp_parentelements_write_data(int fn, int B, int Z, int S, cgsize_t start,
         memset(section->parelem, 0, sizeof(cgns_array));
     } else {
         section->parelem = CGNS_NEW(cgns_array, 1);
+        if (section->parelem == NULL) return CG_ERROR;
     }
 
     /* ParentElements array must be sized to full section range */
@@ -3408,12 +3411,15 @@ static int readwrite_multi_data_parallel(size_t count, hid_t *dset_id, hid_t *me
                                          const cgsize_t *rmax, enum cg_par_rw rw_mode)
 {
     int k, n;
-    hsize_t *start, *dims;
+    hsize_t start[CGIO_MAX_DIMENSIONS], dims[CGIO_MAX_DIMENSIONS];
     herr_t herr;
     hid_t plist_id;
 
-    start = malloc(count*sizeof(hsize_t));
-    dims = malloc(count*sizeof(hsize_t));
+    /* start and dims are indexed by dimension, not by dataset */
+    if (ndims < 1 || ndims > CGIO_MAX_DIMENSIONS) {
+        cgi_error("invalid number of dimensions (%d)", ndims);
+        return CG_ERROR;
+    }
 
     /* convert from CGNS to HDF5 data type */
     for (n = 0; n < count; n++) {
@@ -3435,8 +3441,6 @@ static int readwrite_multi_data_parallel(size_t count, hid_t *dset_id, hid_t *me
 	break;
       default:
         cgi_error("unhandled data type %d\n", mem_type_id[n]);
-	free(start);
-	free(dims);
 	return CG_ERROR;
       }
     }
@@ -3458,8 +3462,6 @@ static int readwrite_multi_data_parallel(size_t count, hid_t *dset_id, hid_t *me
         mem_space_id[k] = H5Screate_simple(ndims, dims, NULL);
         if (mem_space_id[k] < 0) {
 	  cgi_error("H5Screate_simple() failed");
-	  free(start);
-	  free(dims);
 	  return CG_ERROR;
 	}
 
@@ -3467,8 +3469,6 @@ static int readwrite_multi_data_parallel(size_t count, hid_t *dset_id, hid_t *me
         if ((dset_id[k] = H5Dopen2(dset_id[k], " data", H5P_DEFAULT)) < 0) {
           H5Sclose(mem_space_id[k]); /** needs loop **/
 	  cgi_error("H5Dopen2() failed");
-	  free(start);
-	  free(dims);
 	  return CG_ERROR;
 	}
 
@@ -3478,8 +3478,6 @@ static int readwrite_multi_data_parallel(size_t count, hid_t *dset_id, hid_t *me
           H5Sclose(mem_space_id[k]);
           H5Dclose(dset_id[k]);
 	  cgi_error("H5Dget_space() failed");
-	  free(start);
-	  free(dims);
 	  return CG_ERROR;
 	}
 
@@ -3491,8 +3489,6 @@ static int readwrite_multi_data_parallel(size_t count, hid_t *dset_id, hid_t *me
             H5Sclose(mem_space_id[k]);
             H5Dclose(dset_id[k]);
 	    cgi_error("H5Sselect_hyperslab() failed");
-	    free(start);
-	    free(dims);
 	    return CG_ERROR;
 	  }
         } else {
@@ -3506,8 +3502,6 @@ static int readwrite_multi_data_parallel(size_t count, hid_t *dset_id, hid_t *me
     plist_id = H5Pcreate(H5P_DATASET_XFER);
     if (plist_id < 0) {
         cgi_error("H5Pcreate() failed");
-	free(start);
-	free(dims);
         return CG_ERROR;
     }
 
@@ -3516,8 +3510,6 @@ static int readwrite_multi_data_parallel(size_t count, hid_t *dset_id, hid_t *me
     if (herr < 0) {
         H5Pclose(plist_id);
         cgi_error("H5Pset_dxpl_mpio() failed");
-	free(start);
-	free(dims);
         return CG_ERROR;
     }
 
@@ -3552,8 +3544,6 @@ static int readwrite_multi_data_parallel(size_t count, hid_t *dset_id, hid_t *me
 #endif
 
     H5Pclose(plist_id);
-    free(start);
-    free(dims);
     return herr < 0 ? CG_ERROR : CG_OK;
 }
 
@@ -3614,6 +3604,11 @@ int cgp_coord_multi_read_data(int fn, int B, int Z, int *C, const cgsize_t *rmin
     mem_type_id = (hid_t *)malloc(nsets*sizeof(hid_t));
     mem_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
     file_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
+    if (nsets > 0 && (dset_id == NULL || mem_type_id == NULL ||
+                      mem_space_id == NULL || file_space_id == NULL)) {
+      cgi_error("Error allocating memory...");
+      goto error;
+    }
 
     zone = cgi_get_zone(cg, B, Z);
     if (zone==0) goto error;
@@ -3731,6 +3726,11 @@ int cgp_coord_multi_write_data(int fn, int B, int Z, int *C, const cgsize_t *rmi
     mem_type_id = (hid_t *)malloc(nsets*sizeof(hid_t));
     mem_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
     file_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
+    if (nsets > 0 && (dset_id == NULL || mem_type_id == NULL ||
+                      mem_space_id == NULL || file_space_id == NULL)) {
+      cgi_error("Error allocating memory...");
+      goto error;
+    }
 
     zone = cgi_get_zone(cg, B, Z);
     if (zone==0) goto error;
@@ -3848,6 +3848,11 @@ int cgp_field_multi_write_data(int fn, int B, int Z, int S, int *F,
     mem_type_id = (hid_t *)malloc(nsets*sizeof(hid_t));
     mem_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
     file_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
+    if (nsets > 0 && (dset_id == NULL || mem_type_id == NULL ||
+                      mem_space_id == NULL || file_space_id == NULL)) {
+      cgi_error("Error allocating memory...");
+      goto error;
+    }
 
     for (n = 0; n < nsets; n++) {
       field = cgi_get_field(cg, B, Z, S, F[n]);
@@ -3950,6 +3955,11 @@ int cgp_field_multi_read_data(int fn, int B, int Z, int S, int *F,
   mem_type_id = (hid_t *)malloc(nsets*sizeof(hid_t));
   mem_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
   file_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
+  if (nsets > 0 && (dset_id == NULL || mem_type_id == NULL ||
+                    mem_space_id == NULL || file_space_id == NULL)) {
+    cgi_error("Error allocating memory...");
+    goto error;
+  }
 
   for (n = 0; n < nsets; n++) {
 
@@ -4055,6 +4065,11 @@ int cgp_particle_coord_multi_read_data(int fn, int B, int P, int *C, const cgsiz
     mem_type_id = (hid_t *)malloc(nsets*sizeof(hid_t));
     mem_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
     file_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
+    if (nsets > 0 && (dset_id == NULL || mem_type_id == NULL ||
+                      mem_space_id == NULL || file_space_id == NULL)) {
+      cgi_error("Error allocating memory...");
+      goto error;
+    }
 
     pzone = cgi_get_particle(cg, B, P);
     if (pzone==0) goto error;
@@ -4170,6 +4185,11 @@ int cgp_particle_coord_multi_write_data(int fn, int B, int P, int *C, const cgsi
     mem_type_id = (hid_t *)malloc(nsets*sizeof(hid_t));
     mem_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
     file_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
+    if (nsets > 0 && (dset_id == NULL || mem_type_id == NULL ||
+                      mem_space_id == NULL || file_space_id == NULL)) {
+      cgi_error("Error allocating memory...");
+      goto error;
+    }
 
     pzone = cgi_get_particle(cg, B, P);
     if (pzone==0) goto error;
@@ -4286,6 +4306,11 @@ int cgp_particle_field_multi_write_data(int fn, int B, int P, int S, int *F,
     mem_type_id = (hid_t *)malloc(nsets*sizeof(hid_t));
     mem_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
     file_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
+    if (nsets > 0 && (dset_id == NULL || mem_type_id == NULL ||
+                      mem_space_id == NULL || file_space_id == NULL)) {
+      cgi_error("Error allocating memory...");
+      goto error;
+    }
 
     for (n = 0; n < nsets; n++) {
       field = cgi_get_particle_field(cg, B, P, S, F[n]);
@@ -4388,6 +4413,11 @@ int cgp_particle_field_multi_read_data(int fn, int B, int P, int S, int *F,
   mem_type_id = (hid_t *)malloc(nsets*sizeof(hid_t));
   mem_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
   file_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
+  if (nsets > 0 && (dset_id == NULL || mem_type_id == NULL ||
+                    mem_space_id == NULL || file_space_id == NULL)) {
+    cgi_error("Error allocating memory...");
+    goto error;
+  }
 
   for (n = 0; n < nsets; n++) {
 
@@ -4485,6 +4515,11 @@ int cgp_array_multi_write_data(int fn, int *A, const cgsize_t *rmin,
   mem_type_id = (hid_t *)malloc(nsets*sizeof(hid_t));
   mem_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
   file_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
+  if (nsets > 0 && (dset_id == NULL || mem_type_id == NULL ||
+                    mem_space_id == NULL || file_space_id == NULL)) {
+    cgi_error("Error allocating memory...");
+    goto error;
+  }
 
   for (n = 0; n < nsets; n++) {
 
@@ -4584,6 +4619,11 @@ int cgp_array_multi_read_data(int fn, int *A, const cgsize_t *rmin,
   mem_type_id = (hid_t *)malloc(nsets*sizeof(hid_t));
   mem_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
   file_space_id = (hid_t *)malloc(nsets*sizeof(hid_t));
+  if (nsets > 0 && (dset_id == NULL || mem_type_id == NULL ||
+                    mem_space_id == NULL || file_space_id == NULL)) {
+    cgi_error("Error allocating memory...");
+    goto error;
+  }
 
   for (n = 0; n < nsets; n++) {
 

@@ -883,7 +883,13 @@ CGNSDLL void FMNAME(cg_subreg_bcname_read_f, CG_SUBREG_BCNAME_READ_F) (
     *ier = (cgint_f)cg_subreg_info((int)*fn, (int)*B, (int)*Z, (int)*S, regname,
                &dimension, &location, &ptset_type, &npnts, &bclen, &gclen);
     if (*ier) return;
-    if (bclen) name = CGNS_NEW(char, bclen+1);
+    if (bclen) {
+        name = CGNS_NEW(char, bclen+1);
+        if (name == NULL) {
+            *ier = (cgint_f)CG_ERROR;
+            return;
+        }
+    }
     *ier = (cgint_f)cg_subreg_bcname_read((int)*fn, (int)*B, (int)*Z, (int)*S, name);
     if (!*ier && name)
         string_2_F_string(name, STR_PTR(bcname), STR_LEN(bcname), ier);
@@ -904,7 +910,13 @@ CGNSDLL void FMNAME(cg_subreg_gcname_read_f, CG_SUBREG_GCNAME_READ_F) (
     *ier = (cgint_f)cg_subreg_info((int)*fn, (int)*B, (int)*Z, (int)*S, regname,
                &dimension, &location, &ptset_type, &npnts, &bclen, &gclen);
     if (*ier) return;
-    if (gclen) name = CGNS_NEW(char, gclen+1);
+    if (gclen) {
+        name = CGNS_NEW(char, gclen+1);
+        if (name == NULL) {
+            *ier = (cgint_f)CG_ERROR;
+            return;
+        }
+    }
     *ier = (cgint_f)cg_subreg_gcname_read((int)*fn, (int)*B, (int)*Z, (int)*S, name);
     if (!*ier && name)
         string_2_F_string(name, STR_PTR(gcname), STR_LEN(gcname), ier);
@@ -945,6 +957,10 @@ CGNSDLL void FMNAME(cg_subreg_bcname_write_f, CG_SUBREG_BCNAME_WRITE_F) (
     if (*ier) return;
     length = (int)STR_LEN(bcname);
     name = CGNS_NEW(char, length+1);
+    if (name == NULL) {
+        *ier = (cgint_f)CG_ERROR;
+        return;
+    }
     string_2_C_string(STR_PTR(bcname), STR_LEN(bcname), name, length, ier);
     if (!*ier) {
         *ier = (cgint_f)cg_subreg_bcname_write((int)*fn, (int)*B, (int)*Z, c_regname,
@@ -968,6 +984,10 @@ CGNSDLL void FMNAME(cg_subreg_gcname_write_f, CG_SUBREG_GCNAME_WRITE_F) (
     if (*ier) return;
     length = (int)STR_LEN(gcname);
     name = CGNS_NEW(char, length+1);
+    if (name == NULL) {
+        *ier = (cgint_f)CG_ERROR;
+        return;
+    }
     string_2_C_string(STR_PTR(gcname), STR_LEN(gcname), name, length, ier);
     if (!*ier) {
         *ier = (cgint_f)cg_subreg_gcname_write((int)*fn, (int)*B, (int)*Z, c_regname,
@@ -1355,7 +1375,7 @@ CGNSDLL void FMNAME(cg_1to1_read_global_f, CG_1TO1_READ_GLOBAL_F) (cgint_f *fn,
     char **c_connectname = NULL, **c_zonename = NULL, **c_donorname = NULL;
     char basename[CGIO_MAX_NAME_LENGTH+1];
     cgsize_t **c_range = NULL, **c_donor_range = NULL;
-    int **c_transform;
+    int **c_transform = NULL;
 
      /* get number of dimension for model: Ndim */
     *ier = (cgint_f)cg_base_read((int)*fn, (int)*B, basename, &cell_dim, &phys_dim);
@@ -1372,13 +1392,19 @@ CGNSDLL void FMNAME(cg_1to1_read_global_f, CG_1TO1_READ_GLOBAL_F) (cgint_f *fn,
         *ier = 1;
         return;
     }
-     /* allocate memory for C-arrays (ptr-to-ptr) */
-    if ((c_connectname = (char **)malloc(Nglobal*sizeof(char *)))==NULL ||
-        (c_zonename    = (char **)malloc(Nglobal*sizeof(char *)))==NULL ||
-        (c_donorname   = (char **)malloc(Nglobal*sizeof(char *)))==NULL ||
-        (c_range       = (cgsize_t **)malloc(Nglobal*sizeof(cgsize_t *)))==NULL ||
-        (c_donor_range = (cgsize_t **)malloc(Nglobal*sizeof(cgsize_t *)))==NULL ||
-        (c_transform   = (int **)malloc(Nglobal*sizeof(int *)))==NULL) {
+    if (Ndim < 1 || Ndim > 3) {
+        cgi_error("Invalid cell dimension %d for 1to1 connectivity", Ndim);
+        *ier = 1;
+        return;
+    }
+     /* allocate memory for C-arrays (ptr-to-ptr), zeroed so that cleanup
+        can free a partly built set */
+    if ((c_connectname = (char **)calloc(Nglobal, sizeof(char *)))==NULL ||
+        (c_zonename    = (char **)calloc(Nglobal, sizeof(char *)))==NULL ||
+        (c_donorname   = (char **)calloc(Nglobal, sizeof(char *)))==NULL ||
+        (c_range       = (cgsize_t **)calloc(Nglobal, sizeof(cgsize_t *)))==NULL ||
+        (c_donor_range = (cgsize_t **)calloc(Nglobal, sizeof(cgsize_t *)))==NULL ||
+        (c_transform   = (int **)calloc(Nglobal, sizeof(int *)))==NULL) {
         cgi_error("Error allocating memory...");
         *ier = 1;
 	goto cleanup;
@@ -1438,12 +1464,12 @@ CGNSDLL void FMNAME(cg_1to1_read_global_f, CG_1TO1_READ_GLOBAL_F) (cgint_f *fn,
 
  cleanup:
     for (n = 0; n < Nglobal; n++) {
-      CGNS_FREE(c_connectname[n]);
-      CGNS_FREE(c_zonename[n]);
-      CGNS_FREE(c_donorname[n]);
-      CGNS_FREE(c_range[n]);
-      CGNS_FREE(c_donor_range[n]);
-      CGNS_FREE(c_transform[n]);
+      if (c_connectname) CGNS_FREE(c_connectname[n]);
+      if (c_zonename) CGNS_FREE(c_zonename[n]);
+      if (c_donorname) CGNS_FREE(c_donorname[n]);
+      if (c_range) CGNS_FREE(c_range[n]);
+      if (c_donor_range) CGNS_FREE(c_donor_range[n]);
+      if (c_transform) CGNS_FREE(c_transform[n]);
     }
     CGNS_FREE(c_connectname);
     CGNS_FREE(c_zonename);
@@ -2816,6 +2842,10 @@ CGNSDLL void FMNAME(cg_convergence_write_f, CG_CONVERGENCE_WRITE_F) (
     len = STR_LEN(NormDefinitions);
      /* convert Fortran-text-string to a C-string */
     c_string = CGNS_NEW(char, len+1);
+    if (c_string == NULL) {
+        *ier = (cgint_f)CG_ERROR;
+        return;
+    }
     string_2_C_string(STR_PTR(NormDefinitions), len, c_string, len, ier);
     if (*ier == 0) {
 #if DEBUG_FTOC
@@ -2837,6 +2867,10 @@ CGNSDLL void FMNAME(cg_state_write_f, CG_STATE_WRITE_F) (STR_PSTR(StateDescripti
     len = STR_LEN(StateDescription);
      /* convert Fortran-text-string to a C-string */
     c_string = CGNS_NEW(char, len+1);
+    if (c_string == NULL) {
+        *ier = (cgint_f)CG_ERROR;
+        return;
+    }
     string_2_C_string(STR_PTR(StateDescription), len, c_string, len, ier);
     if (*ier == 0) {
 #if DEBUG_FTOC
@@ -3022,6 +3056,10 @@ CGNSDLL void FMNAME(cg_descriptor_write_f, CG_DESCRIPTOR_WRITE_F) (
 
     len = STR_LEN(descr_text);
     c_descr_text = CGNS_NEW(char, len+1);
+    if (c_descr_text == NULL) {
+        *ier = (cgint_f)CG_ERROR;
+        return;
+    }
     string_2_C_string(STR_PTR(descr_text), len, c_descr_text, len, ier);
     if (*ier == 0) {
 #if DEBUG_FTOC
@@ -3296,6 +3334,10 @@ CGNSDLL void FMNAME(cgp_open_f, CGP_OPEN_F) (STR_PSTR(filename), int *mode,
 
     length = (int) STR_LEN(filename);
     c_name = CGNS_NEW(char, length+1);
+    if (c_name == NULL) {
+        *ier = (cgint_f)CG_ERROR;
+        return;
+    }
 
     string_2_C_string(STR_PTR(filename), STR_LEN(filename), c_name, length, ier);
     if (*ier == 0) {

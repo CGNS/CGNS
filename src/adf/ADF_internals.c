@@ -180,6 +180,8 @@ bytes   start   end   description      range / format
 
 #if defined(_WIN32) && !defined(__NUTC__)
 # include <io.h>
+# include <sys/types.h>
+# include <sys/stat.h>
 # define ACCESS _access
 # define OPEN   _open
 # define CLOSE  _close
@@ -670,6 +672,10 @@ if( *error_return != NO_ERROR )
 
 	/** Get node_header for the node (child) **/
 ADFI_read_node_header( file_index, child, &child_node, error_return ) ;
+if( *error_return != NO_ERROR )
+   return ;
+
+ADFI_check_sub_node_counts( file_index, &parent_node, error_return ) ;
 if( *error_return != NO_ERROR )
    return ;
 
@@ -1640,6 +1646,10 @@ if( parent_node.num_sub_nodes == 0 ) {
    return ;
    } /* end if */
 
+ADFI_check_sub_node_counts( file_index, &parent_node, error_return ) ;
+if( *error_return != NO_ERROR )
+   return ;
+
 	/** Allocate memory for the required table space in memory **/
 sub_node_table = (struct SUB_NODE_TABLE_ENTRY *)
                  malloc( parent_node.entries_for_sub_nodes *
@@ -1652,8 +1662,10 @@ if( sub_node_table == NULL ) {
 if( parent_node.entries_for_sub_nodes > 0 ) {
    ADFI_read_sub_node_table( file_index, &parent_node.sub_node_table,
 	   sub_node_table, error_return ) ;
-   if( *error_return != NO_ERROR )
+   if( *error_return != NO_ERROR ) {
+      free( sub_node_table ) ;
       return ;
+      } /* end if */
    } /* end if */
 
 	/** Check all names for our new name **/
@@ -2755,6 +2767,10 @@ case 1 : /** A single data-chunk to free, so free it **/
 
 default : /** Multiple data-chunks to free.  Free them,
               and also the data_chunk table **/
+   ADFI_check_table_size( file_index, node_header->number_of_data_chunks,
+	DATA_CHUNK_ENTRY_DISK_SIZE, INCOMPLETE_DATA, error_return ) ;
+   if( *error_return != NO_ERROR )
+      return ;
           /** Allocate memory for the required table space in memory **/
    data_chunk_table = (struct  DATA_CHUNK_TABLE_ENTRY *)
        malloc( node_header->number_of_data_chunks * sizeof( *data_chunk_table ) ) ;
@@ -2835,6 +2851,10 @@ ADFI_read_node_header( file_index, parent, &parent_node, error_return ) ;
 if( *error_return != NO_ERROR )
    return ;
 
+ADFI_check_sub_node_counts( file_index, &parent_node, error_return ) ;
+if( *error_return != NO_ERROR )
+   return ;
+
 sub_node_table = (struct SUB_NODE_TABLE_ENTRY *)
                   malloc( parent_node.entries_for_sub_nodes *
                           sizeof( struct SUB_NODE_TABLE_ENTRY ) ) ;
@@ -2845,8 +2865,10 @@ if( sub_node_table == NULL ) {
 
 ADFI_read_sub_node_table( file_index, &parent_node.sub_node_table,
                           sub_node_table, error_return ) ;
-if( *error_return != NO_ERROR )
+if( *error_return != NO_ERROR ) {
+   free( sub_node_table ) ;
    return ;
+   } /* end if */
 
     /** Find the child in the parent's sub-node table **/
 for( i=0, found = -1 ; i<(int)parent_node.num_sub_nodes ; i++ ) {
@@ -4205,6 +4227,109 @@ else {	/** Add this chunk to the free table **/
 
 } /* end of ADFI_file_free */
 /* end of file ADFI_file_free.c */
+/* file ADFI_get_file_size.c */
+/***********************************************************************
+ADFI get file size:
+
+Return the current size in bytes of an open ADF file, including a
+block still held in the write buffer. Counts read from
+the file (children, data chunks, table entries) are checked against it
+before they size an allocation.
+
+input:  const unsigned int file_index	The file index.
+output: cglong_t *file_size		The size of the file in bytes.
+output: int *error_return		Error return.
+***********************************************************************/
+void	ADFI_get_file_size(
+		const unsigned int file_index,
+		cglong_t *file_size,
+		int *error_return )
+{
+#if defined(_WIN32) && !defined(__NUTC__)
+struct _stati64 st ;
+#else
+struct stat st ;
+#endif
+
+*file_size = 0 ;
+if( file_index >= (unsigned int)maximum_files ||
+    ADF_file[file_index].in_use == 0 ) {
+   *error_return = ADF_FILE_NOT_OPENED ;
+   return ;
+   } /* end if */
+#if defined(_WIN32) && !defined(__NUTC__)
+if( _fstati64( ADF_file[file_index].file, &st ) != 0 ) {
+#else
+if( fstat( ADF_file[file_index].file, &st ) != 0 ) {
+#endif
+   *error_return = FREAD_ERROR ;
+   return ;
+   } /* end if */
+*file_size = (cglong_t)st.st_size ;
+	/** a block still in the write buffer is part of the file **/
+if( (int)file_index == last_wr_file && last_wr_block >= 0 &&
+    (last_wr_block + 1) * DISK_BLOCK_SIZE > *file_size )
+   *file_size = (last_wr_block + 1) * DISK_BLOCK_SIZE ;
+*error_return = NO_ERROR ;
+} /* end of ADFI_get_file_size */
+/* end of file ADFI_get_file_size.c */
+/* file ADFI_check_table_size.c */
+/***********************************************************************
+ADFI check table size:
+
+Check that a table of count entries, each occupying entry_bytes on
+disk, can fit in the file before a count read from a node header sizes
+an allocation for it. Sets error_code in *error_return if not.
+
+input:  const unsigned int file_index	The file index.
+input:  const cgulong_t count		Number of table entries.
+input:  const unsigned int entry_bytes	Disk size of one entry.
+input:  const int error_code		Error to report for a bad count.
+output: int *error_return		Error return.
+***********************************************************************/
+void	ADFI_check_table_size(
+		const unsigned int file_index,
+		const cgulong_t count,
+		const unsigned int entry_bytes,
+		const int error_code,
+		int *error_return )
+{
+cglong_t file_size ;
+
+ADFI_get_file_size( file_index, &file_size, error_return ) ;
+if( *error_return != NO_ERROR ) return ;
+if( count > (cgulong_t)(file_size / entry_bytes) ) {
+   *error_return = error_code ;
+   return ;
+   } /* end if */
+} /* end of ADFI_check_table_size */
+/* end of file ADFI_check_table_size.c */
+/* file ADFI_check_sub_node_counts.c */
+/***********************************************************************
+ADFI check sub node counts:
+
+Check the sub-node counts of a node header read from the file before
+they size a sub-node table: the children must fit in the table, and the
+table must fit in the file.
+
+input:  const unsigned int file_index	The file index.
+input:  const struct NODE_HEADER *node	The node header.
+output: int *error_return		Error return.
+***********************************************************************/
+void	ADFI_check_sub_node_counts(
+		const unsigned int file_index,
+		const struct NODE_HEADER *node,
+		int *error_return )
+{
+if( node->num_sub_nodes > node->entries_for_sub_nodes ||
+    node->entries_for_sub_nodes > (unsigned int)CG_MAX_INT32 ) {
+   *error_return = SUB_NODE_TABLE_ENTRIES_BAD ;
+   return ;
+   } /* end if */
+ADFI_check_table_size( file_index, node->entries_for_sub_nodes,
+	SUB_NODE_ENTRY_DISK_SIZE, SUB_NODE_TABLE_ENTRIES_BAD, error_return ) ;
+} /* end of ADFI_check_sub_node_counts */
+/* end of file ADFI_check_sub_node_counts.c */
 /* file ADFI_file_malloc.c */
 /***********************************************************************
 ADFI file malloc:
@@ -4845,6 +4970,10 @@ if( node.num_sub_nodes == 0 ) {
    return ;
    } /* end if */
 
+ADFI_check_sub_node_counts( file_index, &node, error_return ) ;
+if( *error_return != NO_ERROR )
+   return ;
+
 *ids = (double *) malloc ( node.num_sub_nodes * sizeof(double) ) ;
 if( *ids == NULL ) {
    *error_return = MEMORY_ALLOCATION_FAILED ;
@@ -4860,22 +4989,34 @@ sub_node_block_offset.offset = node.sub_node_table.offset +
 *num_ids = node.num_sub_nodes ;
 for( i=0; i< *num_ids; i++ ) {
    ADFI_adjust_disk_pointer( &sub_node_block_offset, error_return ) ;
-   if( *error_return != NO_ERROR )
+   if( *error_return != NO_ERROR ) {
+      free( *ids ) ;
+      *ids = NULL ;
+      *num_ids = 0 ;
       return ;
+      } /* end if */
 
     /** Read one sub-node table entry **/
    ADFI_read_sub_node_table_entry( file_index, &sub_node_block_offset,
                 &sub_node_table_entry, error_return ) ;
-   if( *error_return != NO_ERROR )
+   if( *error_return != NO_ERROR ) {
+      free( *ids ) ;
+      *ids = NULL ;
+      *num_ids = 0 ;
       return ;
+      } /* end if */
 
     /** Get the ID from the sub-node table **/
    ADFI_file_block_offset_2_ID( file_index,
                 sub_node_table_entry.child_location.block,
                 sub_node_table_entry.child_location.offset, &(*ids)[i],
                 error_return ) ;
-   if( *error_return != NO_ERROR )
+   if( *error_return != NO_ERROR ) {
+      free( *ids ) ;
+      *ids = NULL ;
+      *num_ids = 0 ;
       return ;
+      } /* end if */
 
     /** Increment the disk-pointer **/
    sub_node_block_offset.offset += (ADF_NAME_LENGTH + DISK_POINTER_SIZE) ;
