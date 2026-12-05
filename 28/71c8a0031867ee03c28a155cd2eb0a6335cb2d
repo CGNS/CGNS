@@ -1,0 +1,24 @@
+src/tests/test_edge_location.c
+  s_8b56d147d00048::t_8023e9af4a55f8 1-552,555
+  s_8b56d147d00048::t_de6f8b6dc3b298 553-554,556-604
+src/tests/CMakeLists.txt
+  s_8b56d147d00048::t_e25329f778413e 45,107,153-154,257-276
+src/tests/Makefile.in
+  s_8b56d147d00048::t_b7ff4c931a3b52 42,282-284
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2871c8a0031867ee03c28a155cd2eb0a6335cb2d",
+  "prompts": {},
+  "sessions": {
+    "s_8b56d147d00048": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "44abbd12-5745-4fb8-8f4d-d834aaa1a730",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}

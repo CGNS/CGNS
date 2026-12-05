@@ -1,0 +1,26 @@
+.github/workflows/stress.yml
+  s_b64f05ca2f25bd::t_bd117288050471 1-78
+CMakeLists.txt
+  s_b64f05ca2f25bd::t_8eea8d917bc1cd 142
+  s_b64f05ca2f25bd::t_6a1d5a6633b74f 143
+src/tests/stress_open.c
+  s_b64f05ca2f25bd::t_6f518a7acaa5c8 1-197
+src/tests/CMakeLists.txt
+  s_b64f05ca2f25bd::t_8eea8d917bc1cd 236-254
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a70ebc28295be5a2ba897a991ec9731650fd33ef",
+  "prompts": {},
+  "sessions": {
+    "s_b64f05ca2f25bd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "85455d96-298f-4d6c-a42c-ce9ebd3b50c2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}
