@@ -1860,28 +1860,82 @@ static int cgi_check_interp_metadata(const cgns_sol *sol, const cgns_zone *zone,
     /* Scoped like the v3-layout rule (cgi_check_charlen_field): on a solution
      * without InterpolationDegrees, a UserDefinedData_t of this name is
      * ordinary user data. */
-    if (sol->spatialDegree < 0) return CG_OK;
+    if (!cgi_sol_has_ho_basis(sol, zone)) return CG_OK;
 
     for (u = 0; u < sol->nuser_data; u++) {
         const cgns_user_data *ud = &sol->user_data[u];
-        const cgns_array *cl = NULL;
+        const cgns_array *cl = NULL, *eo = NULL, *ts = NULL;
 
         if (strcmp(ud->name, "InterpolationMetadata")) continue;
 
         for (a = 0; a < ud->narrays; a++) {
             if (0 == strcmp(ud->array[a].name, "CharacteristicLength"))
                 cl = &ud->array[a];
+            else if (0 == strcmp(ud->array[a].name, "ExpansionOrigin"))
+                eo = &ud->array[a];
+            else if (0 == strcmp(ud->array[a].name, "TimeSlab"))
+                ts = &ud->array[a];
             else {
                 cgi_error("InterpolationMetadata in FlowSolution '%s' may not "
                           "contain '%s'", sol->name, ud->array[a].name);
                 return CG_ERROR;
             }
         }
-        if (cl == NULL) {
+        if (cl == NULL && eo == NULL && ts == NULL) {
             cgi_error("InterpolationMetadata in FlowSolution '%s' must contain "
+                      "CharacteristicLength, ExpansionOrigin or TimeSlab",
+                      sol->name);
+            return CG_ERROR;
+        }
+        if (eo != NULL && cl == NULL) {
+            cgi_error("ExpansionOrigin in FlowSolution '%s' requires "
                       "CharacteristicLength", sol->name);
             return CG_ERROR;
         }
+
+        if (ts != NULL) {
+            double slab[2];
+            if (strcmp(ts->data_type, "R8") || ts->data_dim != 1 ||
+                ts->dim_vals[0] != 2) {
+                cgi_error("TimeSlab in FlowSolution '%s' must be R8 of rank 1 "
+                          "and length 2", sol->name);
+                return CG_ERROR;
+            }
+            /* Two values, so the ordering is checked here and not left to
+             * the reader call. */
+            if (cgio_read_all_data_type(cg->cgio, ts->id, "R8", slab)) {
+                cg_io_error("cgio_read_all_data_type");
+                return CG_ERROR;
+            }
+            if (!(slab[0] < slab[1])) {
+                cgi_error("TimeSlab in FlowSolution '%s' is [%g, %g]; the "
+                          "first value must be less than the second",
+                          sol->name, slab[0], slab[1]);
+                return CG_ERROR;
+            }
+        }
+
+        if (eo != NULL) {
+            cgsize_t want = 0;
+            int ier;
+            if (strcmp(eo->data_type, "R8") || eo->data_dim != 2 ||
+                eo->dim_vals[0] != (cgsize_t)phys_dim) {
+                cgi_error("ExpansionOrigin in FlowSolution '%s' must be R8 of "
+                          "rank 2 and shape [PhysDim=%d, numElements]",
+                          sol->name, phys_dim);
+                return CG_ERROR;
+            }
+            ier = cgi_charlen_block_nelem(sol, zone, cell_dim, &want);
+            if (ier == CG_ERROR) return CG_ERROR;
+            if (ier == CG_OK && eo->dim_vals[1] != want) {
+                cgi_error("ExpansionOrigin in FlowSolution '%s' covers %"
+                          PRIdCGSIZE " elements but the block has %"
+                          PRIdCGSIZE, sol->name, eo->dim_vals[1], want);
+                return CG_ERROR;
+            }
+        }
+
+        if (cl == NULL) continue;
 
         if (strcmp(cl->data_type, "R8")) {
             cgi_error("CharacteristicLength in FlowSolution '%s' must be "
@@ -2251,6 +2305,14 @@ int cgi_read_sol(int in_link, double parent_id, int *nsols, cgns_sol **sol,
          * InterpolationPoints, or CellCenter with a point set (the earlier
          * drafts' variable-degree layout).  Anything else would be sized as a
          * high-order block that cg_sol_interpolation_degree_read refuses. */
+        /* On a Structured zone InterpolationDegrees is ignored, not rejected:
+         * the solution is read as though the child were absent and is sized
+         * by the other clauses of DataSize(). */
+        if (sol[0][s].spatialDegree >= 0 && zone != NULL &&
+            zone->type == CGNS_ENUMV(Structured)) {
+            sol[0][s].spatialDegree = -1;
+            sol[0][s].temporalDegree = 0;
+        }
         if (sol[0][s].spatialDegree >= 0 &&
             sol[0][s].location != CGNS_ENUMV(InterpolationPoints) &&
             !(sol[0][s].location == CGNS_ENUMV(CellCenter) &&

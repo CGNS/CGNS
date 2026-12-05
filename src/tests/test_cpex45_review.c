@@ -49,6 +49,13 @@
  *     with no defined space (TRI_9): the missing-basis path -- field write
  *     refused naming the cause, the file still opens; a TRI_10 element
  *     resolves to its 10 nodes.
+ * 17. InterpolationMetadata holds CharacteristicLength, ExpansionOrigin and
+ *     TimeSlab.  TimeSlab: written only where TemporalDegree > 0, bounds
+ *     ordered, container created or reused, round-trip, CG_NODE_NOT_FOUND
+ *     where absent, malformed nodes rejected on open.  ExpansionOrigin:
+ *     written with cg_array_write, round-trip, rejected on open without
+ *     CharacteristicLength or with another shape.  InterpolationDegrees on a
+ *     Structured zone is ignored on read.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -1096,6 +1103,206 @@ static void test_iso_undefined_tag(void)
     cg_close(fn);
 }
 
+/* 17. TimeSlab, ExpansionOrigin, and InterpolationDegrees on a Structured
+ * zone. */
+
+/* Hex+tet zone with a CartesianMonomialsPascal basis at (2,q), one solution
+ * "FS" at those degrees, and one time step at time t that names it.  slab and
+ * h may be NULL to leave TimeSlab or CharacteristicLength out. */
+static void write_slab_file(const char *fname, int q, const double *slab,
+                            const double *h, double t)
+{
+    int fn, B, Z, F, S, si;
+    cgsize_t one = 1, d2[2] = {32, 1};
+    char ptr[33];
+
+    REQUIRE(cg_open(fname, CG_MODE_WRITE, &fn));
+    write_hex_tet_zone(fn, &B, &Z, &F);
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "HexC", CGNS_ENUMV(HEXA_8), 2, q,
+                                            CGNS_ENUMV(CartesianMonomialsPascal), &si));
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "TetC", CGNS_ENUMV(TETRA_4), 2, q,
+                                            CGNS_ENUMV(CartesianMonomialsPascal), &si));
+    REQUIRE(cg_sol_write(fn, B, Z, "FS", CGNS_ENUMV(InterpolationPoints), &S));
+    REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, S, 2, q));
+    if (slab) REQUIRE(cg_sol_time_slab_write(fn, B, Z, S, slab));
+    if (h) REQUIRE(cg_sol_characteristic_length_write(fn, B, Z, S, 1, 2, h));
+
+    REQUIRE(cg_simulation_type_write(fn, B, CGNS_ENUMV(TimeAccurate)));
+    REQUIRE(cg_biter_write(fn, B, "BaseIter", 1));
+    REQUIRE(cg_goto(fn, B, "BaseIterativeData_t", 1, NULL));
+    REQUIRE(cg_array_write("TimeValues", CGNS_ENUMV(RealDouble), 1, &one, &t));
+    REQUIRE(cg_ziter_write(fn, B, Z, "ZoneIter"));
+    REQUIRE(cg_goto(fn, B, "Zone_t", Z, "ZoneIterativeData_t", 1, NULL));
+    memset(ptr, ' ', 32);
+    memcpy(ptr, "FS", 2);
+    ptr[32] = 0;
+    REQUIRE(cg_array_write("FlowSolutionPointers", CGNS_ENUMV(Character), 2, d2, ptr));
+    REQUIRE(cg_close(fn));
+}
+
+static void test_time_slab_and_origin(void)
+{
+    int fn, B, Z, F, S0, S1, si, nf, nscale, na, cgio;
+    cgsize_t ne, d2[2] = {3, 2}, sz[9] = {3, 3, 3, 2, 2, 2, 0, 0, 0};
+    double slab[2] = {2.0, 3.0}, bad[2] = {3.0, 2.0}, back[2] = {0, 0};
+    double h[2] = {1.0, 2.0}, org[6] = {.1, .2, .3, .4, .5, .6}, ob[6];
+    double root, parent, id;
+    int deg[2] = {2, 1}, p, q;
+    cgsize_t two = 2;
+
+    /* ---- writer preconditions and round-trip */
+    REQUIRE(cg_open("cpex45_slab.cgns", CG_MODE_WRITE, &fn));
+    write_hex_tet_zone(fn, &B, &Z, &F);
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "HexC0", CGNS_ENUMV(HEXA_8), 2, 0,
+                                            CGNS_ENUMV(CartesianMonomialsPascal), &si));
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "TetC0", CGNS_ENUMV(TETRA_4), 2, 0,
+                                            CGNS_ENUMV(CartesianMonomialsPascal), &si));
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "HexC1", CGNS_ENUMV(HEXA_8), 2, 1,
+                                            CGNS_ENUMV(CartesianMonomialsPascal), &si));
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "TetC1", CGNS_ENUMV(TETRA_4), 2, 1,
+                                            CGNS_ENUMV(CartesianMonomialsPascal), &si));
+    REQUIRE(cg_sol_write(fn, B, Z, "FS_plain", CGNS_ENUMV(Vertex), &S0));
+    CHECK(cg_sol_time_slab_write(fn, B, Z, S0, slab) != CG_OK,
+          "TimeSlab refused without InterpolationDegrees");
+    REQUIRE(cg_sol_write(fn, B, Z, "FS_q0", CGNS_ENUMV(InterpolationPoints), &S0));
+    REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, S0, 2, 0));
+    CHECK(cg_sol_time_slab_write(fn, B, Z, S0, slab) != CG_OK,
+          "TimeSlab refused where TemporalDegree is 0");
+    REQUIRE(cg_sol_characteristic_length_write(fn, B, Z, S0, 1, 2, h));
+
+    REQUIRE(cg_sol_write(fn, B, Z, "FS_q1", CGNS_ENUMV(InterpolationPoints), &S1));
+    REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, S1, 2, 1));
+    CHECK(cg_sol_time_slab_write(fn, B, Z, S1, bad) != CG_OK,
+          "TimeSlab with T_n >= T_n+1 refused");
+    CHECK(cg_sol_time_slab_write(fn, B, Z, S1, NULL) != CG_OK,
+          "TimeSlab with a NULL pointer refused");
+    CHECK(cg_sol_time_slab_write(fn, B, Z, S1, slab) == CG_OK,
+          "TimeSlab written, creating the container");
+    CHECK(cg_sol_time_slab_write(fn, B, Z, S1, slab) != CG_OK,
+          "second TimeSlab refused in write mode");
+    CHECK(cg_sol_characteristic_length_write(fn, B, Z, S1, 1, 2, h) == CG_OK,
+          "CharacteristicLength written into the existing container");
+    CHECK(cg_goto(fn, B, "Zone_t", Z, "FlowSolution_t", S1,
+                  "UserDefinedData_t", 1, NULL) == CG_OK &&
+          cg_array_write("ExpansionOrigin", CGNS_ENUMV(RealDouble), 2, d2, org) == CG_OK,
+          "ExpansionOrigin written with cg_array_write");
+    REQUIRE(cg_close(fn));
+
+    CHECK(cg_open("cpex45_slab.cgns", CG_MODE_READ, &fn) == CG_OK,
+          "file with all three metadata arrays opens");
+    CHECK(cg_sol_time_slab_read(fn, 1, 1, 3, back) == CG_OK &&
+          back[0] == 2.0 && back[1] == 3.0, "TimeSlab round-trip");
+    CHECK(cg_sol_time_slab_read(fn, 1, 1, 2, back) == CG_NODE_NOT_FOUND,
+          "TimeSlab absent: CG_NODE_NOT_FOUND (container present)");
+    CHECK(cg_sol_time_slab_read(fn, 1, 1, 1, back) == CG_NODE_NOT_FOUND,
+          "TimeSlab absent: CG_NODE_NOT_FOUND (no container)");
+    CHECK(cg_nfields(fn, 1, 1, 3, &nf) == CG_OK && nf == 0,
+          "metadata arrays are not solution fields");
+    CHECK(cg_sol_characteristic_length_read(fn, 1, 1, 3, &nscale, &ne, NULL) == CG_OK &&
+          nscale == 1 && ne == 2, "CharacteristicLength beside the other arrays");
+    CHECK(cg_goto(fn, 1, "Zone_t", 1, "FlowSolution_t", 3,
+                  "UserDefinedData_t", 1, NULL) == CG_OK &&
+          cg_narrays(&na) == CG_OK && na == 3, "container holds three arrays");
+    {
+        int a, found = 0;
+        char name[33];
+        CGNS_ENUMT(DataType_t) dt;
+        int nd;
+        cgsize_t dv[12];
+        for (a = 1; a <= na; a++) {
+            if (cg_array_info(a, name, &dt, &nd, dv)) break;
+            if (strcmp(name, "ExpansionOrigin")) continue;
+            found = (nd == 2 && dv[0] == 3 && dv[1] == 2 &&
+                     cg_array_read(a, ob) == CG_OK && ob[0] == .1 && ob[5] == .6);
+        }
+        CHECK(found, "ExpansionOrigin round-trip");
+    }
+    cg_close(fn);
+
+    /* ---- replace in modify mode */
+    REQUIRE(cg_open("cpex45_slab.cgns", CG_MODE_MODIFY, &fn));
+    slab[1] = 4.0;
+    CHECK(cg_sol_time_slab_write(fn, 1, 1, 3, slab) == CG_OK &&
+          cg_sol_time_slab_read(fn, 1, 1, 3, back) == CG_OK && back[1] == 4.0,
+          "TimeSlab replaced in modify mode");
+    slab[1] = 3.0;
+    REQUIRE(cg_sol_time_slab_write(fn, 1, 1, 3, slab));
+    REQUIRE(cg_close(fn));
+
+    /* ---- malformed nodes, built below the library */
+    write_slab_file("cpex45_slab_bad1.cgns", 1, slab, NULL, 2.5);
+    CHECK(cg_open("cpex45_slab_bad1.cgns", CG_MODE_READ, &fn) == CG_OK,
+          "container holding TimeSlab alone opens");
+    cg_close(fn);
+    REQUIRE(cg_open("cpex45_slab_bad1.cgns", CG_MODE_MODIFY, &fn));
+    inject_array(fn, "/Base/Zone/FS/InterpolationMetadata", "ExpansionOrigin", 6);
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_slab_bad1.cgns", CG_MODE_READ, &fn) != CG_OK &&
+          strstr(cg_get_error(), "requires CharacteristicLength") != NULL,
+          "ExpansionOrigin without CharacteristicLength rejected on open");
+
+    write_slab_file("cpex45_slab_bad2.cgns", 1, slab, h, 2.5);
+    REQUIRE(cg_open("cpex45_slab_bad2.cgns", CG_MODE_MODIFY, &fn));
+    inject_array(fn, "/Base/Zone/FS/InterpolationMetadata", "ExpansionOrigin", 6);
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_slab_bad2.cgns", CG_MODE_READ, &fn) != CG_OK &&
+          strstr(cg_get_error(), "rank 2") != NULL,
+          "ExpansionOrigin of rank 1 rejected on open");
+
+    write_slab_file("cpex45_slab_bad3.cgns", 1, NULL, h, 2.5);
+    REQUIRE(cg_open("cpex45_slab_bad3.cgns", CG_MODE_MODIFY, &fn));
+    inject_array(fn, "/Base/Zone/FS/InterpolationMetadata", "TimeSlab", 3);
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_slab_bad3.cgns", CG_MODE_READ, &fn) != CG_OK &&
+          strstr(cg_get_error(), "length 2") != NULL,
+          "TimeSlab of length 3 rejected on open");
+
+    write_slab_file("cpex45_slab_bad4.cgns", 1, NULL, h, 2.5);
+    REQUIRE(cg_open("cpex45_slab_bad4.cgns", CG_MODE_MODIFY, &fn));
+    inject_array(fn, "/Base/Zone/FS/InterpolationMetadata", "TimeSlab", 2);
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_slab_bad4.cgns", CG_MODE_READ, &fn) != CG_OK &&
+          strstr(cg_get_error(), "less than") != NULL,
+          "TimeSlab [0,0] rejected on open");
+
+    write_slab_file("cpex45_slab_bad5.cgns", 1, slab, h, 2.5);
+    REQUIRE(cg_open("cpex45_slab_bad5.cgns", CG_MODE_MODIFY, &fn));
+    inject_array(fn, "/Base/Zone/FS/InterpolationMetadata", "Other", 2);
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_slab_bad5.cgns", CG_MODE_READ, &fn) != CG_OK &&
+          strstr(cg_get_error(), "may not contain") != NULL,
+          "any other array in the container rejected on open");
+
+    /* ---- files for cgnscheck: conforming, step outside the slab, no slab */
+    write_slab_file("cpex45_slab_ok.cgns", 1, slab, h, 2.5);
+    write_slab_file("cpex45_slab_outside.cgns", 1, slab, h, 5.0);
+    write_slab_file("cpex45_slab_missing.cgns", 1, NULL, h, 2.5);
+
+    /* ---- InterpolationDegrees on a Structured zone is ignored */
+    REQUIRE(cg_open("cpex45_struct_deg.cgns", CG_MODE_WRITE, &fn));
+    REQUIRE(cg_base_write(fn, "Base", 3, 3, &B));
+    REQUIRE(cg_zone_write(fn, B, "Zone", sz, CGNS_ENUMV(Structured), &Z));
+    REQUIRE(cg_sol_write(fn, B, Z, "FS", CGNS_ENUMV(Vertex), &S0));
+    CHECK(cg_sol_time_slab_write(fn, B, Z, S0, slab) != CG_OK,
+          "TimeSlab refused on a Structured zone");
+    REQUIRE(cg_get_cgio(fn, &cgio));
+    REQUIRE(cg_root_id(fn, &root));
+    if (cgio_get_node_id(cgio, root, "/Base/Zone/FS", &parent) ||
+        cgio_create_node(cgio, parent, "InterpolationDegrees", &id) ||
+        cgio_set_label(cgio, id, "IndexArray_t") ||
+        cgio_set_dimensions(cgio, id, "I4", 1, &two) ||
+        cgio_write_all_data(cgio, id, deg)) {
+        fprintf(stderr, "inject InterpolationDegrees failed\n");
+        exit(1);
+    }
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_struct_deg.cgns", CG_MODE_READ, &fn) == CG_OK,
+          "InterpolationDegrees on a Structured zone does not reject the file");
+    CHECK(cg_sol_interpolation_degree_read(fn, 1, 1, 1, &p, &q) == CG_NODE_NOT_FOUND,
+          "InterpolationDegrees on a Structured zone is ignored");
+    cg_close(fn);
+}
+
 int main(void)
 {
     if (cg_set_file_type(CG_FILE_HDF5)) { /* fall back to the default */ }
@@ -1115,6 +1322,7 @@ int main(void)
     test_api_review();
     test_lagrange_spaces();
     test_iso_undefined_tag();
+    test_time_slab_and_origin();
     if (nfail) {
         fprintf(stderr, "%d check(s) failed\n", nfail);
         return 1;

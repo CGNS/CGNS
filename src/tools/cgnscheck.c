@@ -6061,6 +6061,107 @@ static void check_discrete (int ndis)
 
 /*-----------------------------------------------------------------------*/
 
+/* CPEX-0045 TimeSlab: mandatory when TemporalDegree > 0 and absent otherwise;
+ * every step that names the solution in FlowSolutionPointers must have its
+ * TimeValues entry inside the slab.  Leaves the cg_goto position changed. */
+static void check_time_slab (int ns, int ot)
+{
+    double slab[2], *times = NULL;
+    char solname[33], name[33], buff[33], *desc = NULL, *p;
+    CGNS_ENUMT(GridLocation_t) loc;
+    CGNS_ENUMT(DataType_t) datatype;
+    cgsize_t dims[12];
+    int ierr, n, na, ndim, step, nsteps = 0;
+
+    ierr = cg_sol_time_slab_read (cgnsfn, cgnsbase, cgnszone, ns, slab);
+    if (ierr == CG_ERROR) {
+        error ("TimeSlab could not be read: %s", cg_get_error());
+        return;
+    }
+    if (ierr == CG_NODE_NOT_FOUND) {
+        if (ot > 0) {
+            if (strict_cpex45)
+                error ("InterpolationMetadata/TimeSlab is mandatory when "
+                       "TemporalDegree > 0 (here %d), but is absent from this "
+                       "FlowSolution_t.", ot);
+            else
+                warning (1, "InterpolationMetadata/TimeSlab is required when "
+                         "TemporalDegree > 0 (here %d), but is absent from "
+                         "this FlowSolution_t.", ot);
+        }
+        return;
+    }
+    printf ("    TimeSlab present: [%g, %g]\n", slab[0], slab[1]);
+    if (ot <= 0) {
+        if (strict_cpex45)
+            error ("InterpolationMetadata/TimeSlab is present, but "
+                   "TemporalDegree is 0; it must be absent.");
+        else
+            warning (1, "InterpolationMetadata/TimeSlab is present, but "
+                     "TemporalDegree is 0; it must be absent.");
+        return;
+    }
+
+    if (BaseIter != CG_OK || NumSteps < 1) return;
+    if (cg_sol_info (cgnsfn, cgnsbase, cgnszone, ns, solname, &loc)) return;
+    if (cg_ziter_read (cgnsfn, cgnsbase, cgnszone, name)) return;
+
+    if (cg_goto (cgnsfn, cgnsbase, "Zone_t", cgnszone,
+                 "ZoneIterativeData_t", 1, "end") || cg_narrays (&na)) return;
+    for (n = 1; n <= na; n++) {
+        if (cg_array_info (n, name, &datatype, &ndim, dims)) return;
+        if (strcmp (name, "FlowSolutionPointers")) continue;
+        if (datatype != CGNS_ENUMV(Character) || ndim != 2 || dims[0] != 32 ||
+            dims[1] < 1) return;    /* reported by check_zone_iter */
+        nsteps = (int)dims[1];
+        desc = (char *) malloc (32 * (size_t)nsteps);
+        if (desc == NULL) fatal_error("malloc failed for FlowSolutionPointers\n");
+        if (cg_array_read (n, desc)) { free (desc); return; }
+        break;
+    }
+    if (desc == NULL) return;
+
+    if (cg_goto (cgnsfn, cgnsbase, "BaseIterativeData_t", 1, "end") == CG_OK &&
+        cg_narrays (&na) == CG_OK) {
+        for (n = 1; n <= na; n++) {
+            if (cg_array_info (n, name, &datatype, &ndim, dims)) break;
+            if (strcmp (name, "TimeValues")) continue;
+            if (ndim != 1 || dims[0] < 1) break;
+            if (dims[0] < nsteps) nsteps = (int)dims[0];
+            times = (double *) malloc ((size_t)dims[0] * sizeof(double));
+            if (times == NULL) fatal_error("malloc failed for TimeValues\n");
+            if (cg_array_read_as (n, CGNS_ENUMV(RealDouble), times)) {
+                free (times);
+                times = NULL;
+            }
+            break;
+        }
+    }
+    if (times != NULL) {
+        for (step = 0; step < nsteps; step++) {
+            strncpy (buff, &desc[step<<5], 32);
+            buff[32] = 0;
+            p = buff + strlen(buff);
+            while (--p >= buff && isspace(*p))
+                ;
+            *++p = 0;
+            if (strcmp (buff, solname)) continue;
+            if (times[step] < slab[0] || times[step] > slab[1]) {
+                if (strict_cpex45)
+                    error ("step %d names this FlowSolution_t, but its "
+                           "TimeValues entry %g lies outside TimeSlab "
+                           "[%g, %g].", step+1, times[step], slab[0], slab[1]);
+                else
+                    warning (1, "step %d names this FlowSolution_t, but its "
+                             "TimeValues entry %g lies outside TimeSlab "
+                             "[%g, %g].", step+1, times[step], slab[0], slab[1]);
+            }
+        }
+        free (times);
+    }
+    free (desc);
+}
+
 static void check_solution (int ns)
 {
     char name[33];
@@ -6545,7 +6646,7 @@ static void check_solution (int ns)
                 if (strict_cpex45)
                     error("CPEX-0045 v4: InterpolationMetadata/CharacteristicLength "
                           "is present, but no element this FlowSolution_t covers "
-                          "uses CartesianMonomialsPascal; the container must be "
+                          "uses CartesianMonomialsPascal; the array must be "
                           "absent otherwise.");
                 else
                     warning(1, "InterpolationMetadata/CharacteristicLength is "
@@ -6566,6 +6667,11 @@ static void check_solution (int ns)
                            "on a FlowSolution_t with no InterpolationDegrees; it "
                            "belongs only to a CartesianMonomialsPascal solution.");
         }
+    }
+
+    if (has_interp_order) {
+        check_time_slab (ns, ot);
+        go_absolute ("Zone_t", cgnszone, "FlowSolution_t", ns, NULL);
     }
 
     /* user data */

@@ -1610,6 +1610,14 @@ CGNSDLL int cg_sol_characteristic_length_write(int fn, int B, int Z, int S,
                                                int nscale, cgsize_t numElements,
                                                const double *h_e);
 
+/* TimeSlab: the bounds [T_n, T_n+1] of the physical time interval of a
+ * FlowSolution_t whose TemporalDegree is greater than zero, held with
+ * CharacteristicLength in the InterpolationMetadata container.
+ * cg_sol_time_slab_read returns CG_NODE_NOT_FOUND when the array is absent. */
+CGNSDLL int cg_sol_time_slab_read(int fn, int B, int Z, int S, double *slab);
+CGNSDLL int cg_sol_time_slab_write(int fn, int B, int Z, int S,
+                                   const double *slab);
+
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - *\
  *      Read and write solution DataArray_t Nodes                        *
 \* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */

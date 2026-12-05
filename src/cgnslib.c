@@ -9873,6 +9873,199 @@ int cg_sol_characteristic_length_write(int fn, int B, int Z, int S,
     return CG_OK;
 }
 
+/**
+ * \ingroup FlowSolution
+ * \brief Read the time slab of a space-time FlowSolution_t.
+ *
+ * Reads the \c TimeSlab \c DataArray_t held in the \c InterpolationMetadata
+ * \c UserDefinedData_t child of a FlowSolution_t node: the bounds
+ * [T_n, T_n+1] of the physical time interval that the parametric time
+ * tau in [-1,1] of the solution's basis maps to.
+ *
+ * \param[in]  fn    CGNS file index number
+ * \param[in]  B     Base index number (1-based)
+ * \param[in]  Z     Zone index number (1-based)
+ * \param[in]  S     FlowSolution index (1-based)
+ * \param[out] slab  The two bounds, slab[0] < slab[1]
+ * \return CG_OK on success, CG_NODE_NOT_FOUND if the FlowSolution_t has no
+ *         TimeSlab, CG_ERROR on failure
+ */
+int cg_sol_time_slab_read(int fn, int B, int Z, int S, double *slab)
+{
+    cgns_sol *sol;
+    double container_id, *ids = NULL;
+    int nnodes, n, ndim, ierr;
+    char_33 nname, dtype;
+    cgsize_t dim_vals[CGIO_MAX_DIMENSIONS];
+
+    cg = cgi_get_file(fn);
+    if (cg == 0) return CG_ERROR;
+    if (cgi_check_mode(cg->filename, cg->mode, CG_MODE_READ)) return CG_ERROR;
+
+    sol = cgi_get_sol(cg, B, Z, S);
+    if (sol == 0) return CG_ERROR;
+    if (slab == NULL) {
+        cgi_error("TimeSlab: slab pointer must not be NULL");
+        return CG_ERROR;
+    }
+
+    ierr = cgi_interp_metadata_node(sol, 0, &container_id);
+    if (ierr == CG_NODE_NOT_FOUND) return CG_NODE_NOT_FOUND;
+    if (ierr) return CG_ERROR;
+
+    if (cgi_get_nodes(container_id, "DataArray_t", &nnodes, &ids))
+        return CG_ERROR;
+    for (n = 0; n < nnodes; n++) {
+        double id = ids[n];
+        if (cgio_get_name(cg->cgio, id, nname)) {
+            cg_io_error("cgio_get_name");
+            CGNS_FREE(ids);
+            return CG_ERROR;
+        }
+        if (strcmp(nname, "TimeSlab")) continue;
+        CGNS_FREE(ids);
+        if (cgio_get_data_type(cg->cgio, id, dtype)) {
+            cg_io_error("cgio_get_data_type");
+            return CG_ERROR;
+        }
+        if (cgio_get_dimensions(cg->cgio, id, &ndim, dim_vals)) {
+            cg_io_error("cgio_get_dimensions");
+            return CG_ERROR;
+        }
+        if (strcmp(dtype, "R8") || ndim != 1 || dim_vals[0] != 2) {
+            cgi_error("TimeSlab in FlowSolution '%s' must be R8 of rank 1 and "
+                      "length 2", sol->name);
+            return CG_ERROR;
+        }
+        if (cgio_read_all_data_type(cg->cgio, id, "R8", (void *)slab)) {
+            cg_io_error("cgio_read_all_data_type");
+            return CG_ERROR;
+        }
+        if (!(slab[0] < slab[1])) {
+            cgi_error("TimeSlab in FlowSolution '%s' is [%g, %g]; the first "
+                      "value must be less than the second", sol->name,
+                      slab[0], slab[1]);
+            return CG_ERROR;
+        }
+        return CG_OK;
+    }
+    if (ids) CGNS_FREE(ids);
+    return CG_NODE_NOT_FOUND;
+}
+
+/**
+ * \ingroup FlowSolution
+ * \brief Write the time slab of a space-time FlowSolution_t.
+ *
+ * Writes the \c TimeSlab \c DataArray_t into the \c InterpolationMetadata
+ * \c UserDefinedData_t child of a FlowSolution_t node, creating the container
+ * if the solution has none and reusing it otherwise.  The array is required
+ * when the solution's TemporalDegree is greater than zero and is not
+ * permitted otherwise, so \c InterpolationDegrees must be written first.
+ * In a parallel file the call is collective, with identical arguments on
+ * every rank.
+ *
+ * \param[in] fn    CGNS file index number
+ * \param[in] B     Base index number (1-based)
+ * \param[in] Z     Zone index number (1-based)
+ * \param[in] S     FlowSolution index (1-based)
+ * \param[in] slab  The two bounds [T_n, T_n+1], slab[0] < slab[1]
+ * \return CG_OK on success, CG_ERROR on failure
+ */
+int cg_sol_time_slab_write(int fn, int B, int Z, int S, const double *slab)
+{
+    cgns_sol *sol;
+    double container_id, node_id, *ids = NULL;
+    int nnodes, n;
+    char_33 nname;
+    cgsize_t dim_vals[1] = {2};
+
+    cg = cgi_get_file(fn);
+    if (cg == 0) return CG_ERROR;
+    if (cgi_check_mode(cg->filename, cg->mode, CG_MODE_WRITE)) return CG_ERROR;
+
+    sol = cgi_get_sol(cg, B, Z, S);
+    if (sol == 0) return CG_ERROR;
+
+    if (slab == NULL) {
+        cgi_error("TimeSlab: slab pointer must not be NULL");
+        return CG_ERROR;
+    }
+    if (!(slab[0] < slab[1])) {
+        cgi_error("TimeSlab: [%g, %g] is not an interval; the first value "
+                  "must be less than the second", slab[0], slab[1]);
+        return CG_ERROR;
+    }
+    if (!cgi_sol_has_ho_basis(sol, &cg->base[B-1].zone[Z-1]) ||
+        sol->temporalDegree <= 0) {
+        cgi_error("TimeSlab is valid only on a FlowSolution_t whose "
+                  "InterpolationDegrees has TemporalDegree > 0; write "
+                  "InterpolationDegrees for '%s' first", sol->name);
+        return CG_ERROR;
+    }
+
+    if (cgi_interp_metadata_node(sol, 1, &container_id)) return CG_ERROR;
+
+    if (cgi_get_nodes(container_id, "DataArray_t", &nnodes, &ids))
+        return CG_ERROR;
+    for (n = 0; n < nnodes; n++) {
+        if (cgio_get_name(cg->cgio, ids[n], nname)) {
+            cg_io_error("cgio_get_name");
+            CGNS_FREE(ids);
+            return CG_ERROR;
+        }
+        if (strcmp(nname, "TimeSlab") == 0) {
+            if (cg->mode == CG_MODE_WRITE) {
+                cgi_error("TimeSlab already written for this FlowSolution_t. "
+                          "Open the file in CG_MODE_MODIFY to replace.");
+                CGNS_FREE(ids);
+                return CG_ERROR;
+            }
+            if (cgi_delete_node(container_id, ids[n])) {
+                CGNS_FREE(ids);
+                return CG_ERROR;
+            }
+        }
+    }
+    if (ids) CGNS_FREE(ids);
+
+    if (cgi_new_node(container_id, "TimeSlab", "DataArray_t", &node_id, "R8",
+                     1, dim_vals, (void *)slab))
+        return CG_ERROR;
+
+    /* Keep the in-memory container in step with the file. */
+    for (n = 0; n < sol->nuser_data; n++) {
+        cgns_user_data *ud = &sol->user_data[n];
+        cgns_array *arr = NULL;
+        int a;
+
+        if (strcmp(ud->name, CG_INTERP_METADATA_NAME)) continue;
+
+        for (a = 0; a < ud->narrays; a++) {
+            if (0 == strcmp(ud->array[a].name, "TimeSlab")) {
+                arr = &ud->array[a];
+                break;
+            }
+        }
+        if (arr == NULL) {
+            if (ud->narrays == 0)
+                ud->array = CGNS_NEW(cgns_array, 1);
+            else
+                ud->array = CGNS_RENEW(cgns_array, ud->narrays + 1, ud->array);
+            arr = &ud->array[ud->narrays];
+            ud->narrays++;
+        }
+        memset(arr, 0, sizeof(cgns_array));
+        strcpy(arr->name, "TimeSlab");
+        strcpy(arr->data_type, "R8");
+        arr->id = node_id;
+        arr->data_dim = 1;
+        arr->dim_vals[0] = 2;
+        break;
+    }
+    return CG_OK;
+}
+
 /*****************************************************************************\
  *    Read and Write flow field  DataArray_t Nodes
 \*****************************************************************************/

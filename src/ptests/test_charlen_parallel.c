@@ -171,6 +171,29 @@ int main(int argc, char *argv[])
         }
     }
 
+    /* ExpansionOrigin, the per-element origin of the Cartesian basis, has no
+     * accessor of its own: it is declared collectively with cgp_array_write
+     * in the container the create call made, then filled by each rank over
+     * its own element range.  Shape [PhysDim, numElements], here NSCALE ==
+     * PhysDim. */
+    {
+        cgsize_t odim[2], omin[2], omax[2];
+        double org[NSCALE * ELEMS_PER_RANK];
+        int A;
+
+        odim[0] = NSCALE;  odim[1] = total_elems;
+        omin[0] = 1;       omin[1] = rmin;
+        omax[0] = NSCALE;  omax[1] = rmax;
+        for (k = 0; k < NSCALE * ELEMS_PER_RANK; k++) org[k] = h[k] + 100.0;
+
+        CHECK_ERROR(cg_goto(fn, B, "Zone_t", Z, "FlowSolution_t", S,
+                            "UserDefinedData_t", 1, NULL), "goto container");
+        CHECK_ERROR(cgp_array_write("ExpansionOrigin", CGNS_ENUMV(RealDouble),
+                                    2, odim, &A), "ExpansionOrigin create");
+        CHECK_ERROR(cgp_array_write_data(A, omin, omax, org),
+                    "ExpansionOrigin parallel write");
+    }
+
     CHECK_ERROR(cgp_close(fn), "cgp_close");
 
     /* ----------------------------------------------------------------- read */
@@ -210,6 +233,45 @@ int main(int argc, char *argv[])
                     local_bad++;
                 }
             }
+        }
+    }
+
+    /* ExpansionOrigin: the file opened, so its shape was accepted; check the
+     * neighbour's values the same way. */
+    {
+        int na, a, found = 0, nd;
+        char name[33];
+        CGNS_ENUMT(DataType_t) dt;
+        cgsize_t dv[12];
+        int peer = (comm_rank + 1) % comm_size;
+        cgsize_t pmin = (cgsize_t)peer * ELEMS_PER_RANK + 1;
+
+        CHECK_ERROR(cg_goto(fn, B, "Zone_t", Z, "FlowSolution_t", S,
+                            "UserDefinedData_t", 1, NULL), "goto container (read)");
+        CHECK_ERROR(cg_narrays(&na), "narrays");
+        for (a = 1; a <= na; a++) {
+            CHECK_ERROR(cg_array_info(a, name, &dt, &nd, dv), "array info");
+            if (strcmp(name, "ExpansionOrigin")) continue;
+            found = 1;
+            if (nd != 2 || dv[0] != NSCALE || dv[1] != total_elems) {
+                printf("[rank %d] ERROR: ExpansionOrigin has the wrong shape\n",
+                       comm_rank);
+                local_bad++;
+                break;
+            }
+            CHECK_ERROR(cg_array_read(a, back), "ExpansionOrigin read");
+            for (k = 0; k < ELEMS_PER_RANK; k++) {
+                gelem = pmin + k;
+                for (axis = 0; axis < NSCALE; axis++) {
+                    cgsize_t idx = (gelem - 1) * NSCALE + axis;
+                    if (back[idx] != charlen_value(gelem, axis) + 100.0)
+                        local_bad++;
+                }
+            }
+        }
+        if (!found) {
+            printf("[rank %d] ERROR: ExpansionOrigin not found\n", comm_rank);
+            local_bad++;
         }
     }
 

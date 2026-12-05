@@ -35,6 +35,8 @@
       real(dp) :: pu(4), pv(4), pw(4), pt(4)
       real(dp) :: coeff(6)
       real(dp) :: hwrite(4), hread(4)
+      real(dp) :: slabw(2), slabr(2)
+      integer :: cgsolt
       integer :: failures
       integer :: ival
       character(len=32) :: ename
@@ -178,12 +180,49 @@
         if (ierr .ne. CG_OK) call cg_error_exit_f
       enddo
 
+! ---- a space-time solution and its time slab ------------------------------
+      call cg_solution_interpolation_write_f(cgfile, cgbase, cgfam, &
+     &                        'QuadModalT', CGNS_ENUMV(QUAD_4), 2, 1, &
+     &                        CGNS_ENUMV(CartesianMonomialsPascal), cgsm, ierr)
+      if (ierr .ne. CG_OK) call cg_error_exit_f
+      call cg_sol_ptset_write_f(cgfile, cgbase, cgzone, 'FS_T', &
+     &                          CGNS_ENUMV(InterpolationPoints), CGNS_ENUMV(PointRange), npnts, &
+     &                          prange, cgsolt, ierr)
+      if (ierr .ne. CG_OK) call cg_error_exit_f
+      call cg_sol_interpolation_degree_write_f(cgfile, cgbase, cgzone, &
+     &                                        cgsolt, 2, 1, ierr)
+      if (ierr .ne. CG_OK) call cg_error_exit_f
+      slabw(1) = 2.0_dp
+      slabw(2) = 3.0_dp
+      call cg_sol_time_slab_write_f(cgfile, cgbase, cgzone, cgsolt, slabw, ierr)
+      if (ierr .ne. CG_OK) call cg_error_exit_f
+      call cg_sol_characteristic_length_write_f(cgfile, cgbase, cgzone, &
+     &                        cgsolt, 1, nelem, hwrite, ierr)
+      if (ierr .ne. CG_OK) call cg_error_exit_f
+
       call cg_close_f(cgfile, ierr)
       if (ierr .ne. CG_OK) call cg_error_exit_f
 
 ! ======================= read everything back ============================
       call cg_open_f('test_ho_apif.cgns', CG_MODE_READ, cgfile, ierr)
       if (ierr .ne. CG_OK) call cg_error_exit_f
+
+      slabr = 0.0_dp
+      call cg_sol_time_slab_read_f(cgfile, cgbase, cgzone, cgsolt, slabr, ierr)
+      if (ierr .ne. CG_OK) call cg_error_exit_f
+      if (slabr(1) .ne. 2.0_dp .or. slabr(2) .ne. 3.0_dp) then
+        write(*,*) 'ERROR: time slab round-trip: ', slabr
+        failures = failures + 1
+      else
+        write(*,*) '  time slab round-trip OK'
+      endif
+      call cg_sol_time_slab_read_f(cgfile, cgbase, cgzone, cgsol, slabr, ierr)
+      if (ierr .ne. CG_NODE_NOT_FOUND) then
+        write(*,*) 'ERROR: time slab on a steady solution: ier=', ierr
+        failures = failures + 1
+      else
+        write(*,*) '  time slab absent -> CG_NODE_NOT_FOUND OK'
+      endif
 
       dist = -1
       call cg_element_interpolation_distribution_read_f(cgfile, cgbase, &

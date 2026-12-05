@@ -660,6 +660,36 @@ if (CGNS_ENABLE_TESTS)
   list(APPEND DIST_NODE_TESTS cgnscheck_cpex45_iso_tri9_strict
                               cgnscheck_cpex45_iso_tri9_default)
 
+  # TimeSlab: a conforming space-time file passes -s; a missing TimeSlab and
+  # a step time outside the slab are errors under -s and warnings otherwise.
+  add_test(NAME cgnscheck_cpex45_slab_ok_strict
+           COMMAND cgnscheck -s cpex45_slab_ok.cgns)
+  set_tests_properties(cgnscheck_cpex45_slab_ok_strict PROPERTIES
+    PASS_REGULAR_EXPRESSION "TimeSlab present"
+    FAIL_REGULAR_EXPRESSION "ERROR"
+    FIXTURES_REQUIRED CPEX45_REVIEW_FILES TIMEOUT 120)
+  list(APPEND DIST_NODE_TESTS cgnscheck_cpex45_slab_ok_strict)
+  foreach(_case missing outside)
+    if (_case STREQUAL "missing")
+      set(_msg "TimeSlab is .* absent")
+    else()
+      set(_msg "lies outside TimeSlab")
+    endif()
+    add_test(NAME cgnscheck_cpex45_slab_${_case}_strict
+             COMMAND cgnscheck -s cpex45_slab_${_case}.cgns)
+    set_tests_properties(cgnscheck_cpex45_slab_${_case}_strict PROPERTIES
+      PASS_REGULAR_EXPRESSION "ERROR:.*${_msg}"
+      FIXTURES_REQUIRED CPEX45_REVIEW_FILES TIMEOUT 120)
+    add_test(NAME cgnscheck_cpex45_slab_${_case}_default
+             COMMAND cgnscheck cpex45_slab_${_case}.cgns)
+    set_tests_properties(cgnscheck_cpex45_slab_${_case}_default PROPERTIES
+      PASS_REGULAR_EXPRESSION "WARNING:.*${_msg}"
+      FAIL_REGULAR_EXPRESSION "ERROR"
+      FIXTURES_REQUIRED CPEX45_REVIEW_FILES TIMEOUT 120)
+    list(APPEND DIST_NODE_TESTS cgnscheck_cpex45_slab_${_case}_strict
+                                cgnscheck_cpex45_slab_${_case}_default)
+  endforeach()
+
   # The CPEX-0045 v4 worked example (sec:worked-example), as written by the
   # spec's own listing, must validate cleanly in both modes.
   set_tests_properties(test_worked_example PROPERTIES FIXTURES_SETUP WORKED_EXAMPLE_FILE)

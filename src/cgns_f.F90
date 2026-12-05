@@ -5942,6 +5942,48 @@ CONTAINS
   END SUBROUTINE cg_sol_characteristic_length_write_f
 
 !DEC$if defined(BUILD_CGNS_DLL)
+!DEC$ATTRIBUTES DLLEXPORT :: cg_sol_time_slab_read_f
+!DEC$endif
+  SUBROUTINE cg_sol_time_slab_read_f(fn, B, Z, S, slab, ier)
+    IMPLICIT NONE
+    INTEGER, INTENT(IN) :: fn, B, Z, S
+    REAL(C_DOUBLE), DIMENSION(2), INTENT(OUT) :: slab
+    INTEGER, INTENT(OUT) :: ier
+    INTERFACE
+      INTEGER(C_INT) FUNCTION cg_sol_time_slab_read(fn, B, Z, S, slab) &
+          BIND(C, name="cg_sol_time_slab_read")
+        IMPORT :: C_INT, C_DOUBLE
+        IMPLICIT NONE
+        INTEGER(C_INT), VALUE, INTENT(IN) :: fn, B, Z, S
+        REAL(C_DOUBLE), DIMENSION(2) :: slab
+      END FUNCTION cg_sol_time_slab_read
+    END INTERFACE
+    ier = INT(cg_sol_time_slab_read(INT(fn,C_INT), INT(B,C_INT), &
+              INT(Z,C_INT), INT(S,C_INT), slab))
+  END SUBROUTINE cg_sol_time_slab_read_f
+
+!DEC$if defined(BUILD_CGNS_DLL)
+!DEC$ATTRIBUTES DLLEXPORT :: cg_sol_time_slab_write_f
+!DEC$endif
+  SUBROUTINE cg_sol_time_slab_write_f(fn, B, Z, S, slab, ier)
+    IMPLICIT NONE
+    INTEGER, INTENT(IN) :: fn, B, Z, S
+    REAL(C_DOUBLE), DIMENSION(2), INTENT(IN) :: slab
+    INTEGER, INTENT(OUT) :: ier
+    INTERFACE
+      INTEGER(C_INT) FUNCTION cg_sol_time_slab_write(fn, B, Z, S, slab) &
+          BIND(C, name="cg_sol_time_slab_write")
+        IMPORT :: C_INT, C_DOUBLE
+        IMPLICIT NONE
+        INTEGER(C_INT), VALUE, INTENT(IN) :: fn, B, Z, S
+        REAL(C_DOUBLE), DIMENSION(2) :: slab
+      END FUNCTION cg_sol_time_slab_write
+    END INTERFACE
+    ier = INT(cg_sol_time_slab_write(INT(fn,C_INT), INT(B,C_INT), &
+              INT(Z,C_INT), INT(S,C_INT), slab))
+  END SUBROUTINE cg_sol_time_slab_write_f
+
+!DEC$if defined(BUILD_CGNS_DLL)
 !DEC$ATTRIBUTES DLLEXPORT :: cg_sol_characteristic_length_create_f
 !DEC$endif
   SUBROUTINE cg_sol_characteristic_length_create_f(fn, B, Z, S, nscale, numElements, ier)

@@ -50,8 +50,13 @@ New Features
           length sum(N_DOFs(e)) over the zone's cells, not one value per
           cell. NofValidGridLocation is now 10.
         FlowSolution_t gains an InterpolationDegrees IndexArray_t child
-          and, for Cartesian modal interpolation, an InterpolationMetadata
-          UserDefinedData_t container holding CharacteristicLength.
+          and an InterpolationMetadata UserDefinedData_t container, which
+          holds CharacteristicLength and the optional ExpansionOrigin for
+          Cartesian modal interpolation, and TimeSlab, the bounds of the
+          physical time interval, when TemporalDegree > 0. ExpansionOrigin
+          has no call of its own: it is written and read with
+          cg_array_write/cg_array_read (cgp_array_write and
+          cgp_array_write_data in parallel) after cg_goto to the container.
 
       Proposal S3.2.5 and standard section S5.3 disagree on the shape of
       per-element variable order: S3.2.5 shows scalar SpatialOrder/
@@ -87,6 +92,7 @@ New Features
         cg_sol_interpolation_degree_{read,write}
         cg_sol_characteristic_length_{read,write,create,partial_write}
         cgp_sol_characteristic_length_write_data
+        cg_sol_time_slab_{read,write}
         cg_npe_ho, cg_element_dimension, cg_element_basic_element_type
 
       New API (C only -- Fortran access is via the corresponding

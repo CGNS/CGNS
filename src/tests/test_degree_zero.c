@@ -113,6 +113,11 @@ static cgsize_t write_case(const char *filename, int p, int q,
     /* The writer must accept degree 0, including with a non-zero temporal
      * degree -- no constraint couples the two. */
     if (check(cg_sol_interpolation_degree_write(fn, B, Z, S, p, q), "degree write")) return -1;
+    /* A space-time solution records its time slab. */
+    if (q > 0) {
+        double slab[2] = {0.0, 1.0};
+        if (check(cg_sol_time_slab_write(fn, B, Z, S, slab), "time slab write")) return -1;
+    }
 
     len = (cgsize_t)NELEM * expect_ndofs;
     fld = (double *)malloc((size_t)len * sizeof(double));
