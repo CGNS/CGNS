@@ -24,6 +24,17 @@
 
 #define FNAME "test_worked_example.cgns"
 
+/* The listing is written with unscoped enumeration names.  In a build with
+ * CGNS_ENABLE_SCOPING the library spells them CG_<name>, so map the ones the
+ * listing uses and leave the listing itself untouched. */
+#ifdef CGNS_SCOPE_ENUMS
+# define QUAD_9               CG_QUAD_9
+# define GaussLobattoLegendre CG_GaussLobattoLegendre
+# define ParametricLagrange   CG_ParametricLagrange
+# define InterpolationPoints  CG_InterpolationPoints
+# define RealDouble           CG_RealDouble
+#endif
+
 static int failures = 0;
 static int listing_errors = 0;
 
