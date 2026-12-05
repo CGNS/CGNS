@@ -1,0 +1,14 @@
+SECURITY.md
+  h_ec7c85911bb3c3 1-102
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "dc8736c504d6e831c505c2b98f4ad4acbf29079f",
+  "prompts": {},
+  "humans": {
+    "h_ec7c85911bb3c3": {
+      "author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}
