@@ -1,0 +1,19 @@
+src/adf/ADF_internals.c
+  s_79238a553caa5f::t_2b089d6448bf0f 8360-8367,8369,8372-8374,8377-8378,8837-8838,8841-8844
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "070f4904abcf6bab61b11e26bfdf743f22236075",
+  "prompts": {},
+  "sessions": {
+    "s_79238a553caa5f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "123755bb-9ea7-4a62-a144-f0942bf7d14f",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}
