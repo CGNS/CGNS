@@ -114,6 +114,13 @@ New Features
       degree that cannot be represented at all is a separate check and is
       always an error.
 
+      The test suite applies the CPEX-0045 Compliance Tests to written
+      files (src/tests/test_ho_compliance.c), using a reference basis
+      evaluator (src/tests/ho_basis_eval.h, test code, not library API)
+      that builds every Lagrange space the CPEX defines from the stored
+      control points and evaluates both Pascal modal bases with the
+      recorded CharacteristicLength, ExpansionOrigin and TimeSlab.
+
       See Known Problems for interoperability with CGNS 4.x libraries.
 
     - Added test for Unicode (UTF-8) filepath support (CGNS-98/GitHub #494).

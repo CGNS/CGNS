@@ -65,6 +65,7 @@ set(test_structured_ptset_solution_FILES test_structured_ptset_solution.c)
 set(test_degree_zero_FILES test_degree_zero.c)
 set(test_cgnscheck_ho_resolve_FILES test_cgnscheck_ho_resolve.c)
 set(test_cpex45_review_FILES test_cpex45_review.c)
+set(test_ho_compliance_FILES test_ho_compliance.c)
 set(test_distribution_FILES test_distribution.c)
 set(test_distribution_nodes_FILES test_distribution_nodes.c)
 set(test_worked_example_FILES test_worked_example.c)
@@ -109,7 +110,7 @@ set(C_TESTS_LIST
     test_back_comp test_particle test_error_handling test_variable_order
     test_characteristic_length test_degree_zero test_distribution
     test_element_traits test_structured_ptset_solution
-    test_cgnscheck_ho_resolve test_cpex45_review
+    test_cgnscheck_ho_resolve test_cpex45_review test_ho_compliance
     test_distribution_nodes test_worked_example
 )
 foreach(t IN LISTS C_TESTS_LIST)
@@ -268,6 +269,11 @@ if (CGNS_ENABLE_TESTS)
                                        #   buffer-overflow fix (688b3530) needs and
                                        #   the HO suite otherwise never provides,
                                        #   since it is Unstructured-only
+      ho_compliance_modal.cgns        # test_ho_compliance
+      ho_compliance_quad9.cgns        # test_ho_compliance
+      ho_compliance_stability.cgns    # test_ho_compliance
+      ho_compliance_time.cgns         # test_ho_compliance
+      ho_compliance_origin.cgns       # test_ho_compliance
   )
   # A fixture, not DEPENDS: ctest honours FIXTURES_REQUIRED even when the run is
   # filtered with -R, so the producers cannot be skipped, leaving a cgnscheck
@@ -275,7 +281,7 @@ if (CGNS_ENABLE_TESTS)
   set_tests_properties(test_high_order test_mixed_ho test_degree_zero
                        test_distribution test_characteristic_length
                        test_structured_ptset_solution test_serendipity
-                       test_variable_order
+                       test_variable_order test_ho_compliance
                        PROPERTIES FIXTURES_SETUP HO_TEST_FILES)
 
   foreach(HOFILE IN LISTS CGNSCHECK_HO_FILES)

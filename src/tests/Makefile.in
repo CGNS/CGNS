@@ -51,6 +51,7 @@ CALL = \
 	test_worked_example$(EXE) \
 	test_cgnscheck_ho_resolve$(EXE) \
 	test_cpex45_review$(EXE) \
+	test_ho_compliance$(EXE) \
 	test_structured_ptset_solution$(EXE) \
 	test_element_traits$(EXE) \
 	test_error_handling$(EXE) \
@@ -121,7 +122,12 @@ CGNSCHECK_HO_FILES = \
 	test_dist_wbtet_p4.cgns \
 	test_dist_gl_quad_p3.cgns \
 	test_dist_gl_hexa_p2.cgns \
-	test_worked_example.cgns
+	test_worked_example.cgns \
+	ho_compliance_modal.cgns \
+	ho_compliance_quad9.cgns \
+	ho_compliance_stability.cgns \
+	ho_compliance_time.cgns \
+	ho_compliance_origin.cgns
 
 # Files whose stored control points must NOT match the ControlPointDistribution
 # they name (written by test_distribution_nodes): cgnscheck must report the
@@ -442,6 +448,12 @@ test_cgnscheck_ho_resolve$(EXE) : test_cgnscheck_ho_resolve.c $(CGNSLIB)
 
 test_cpex45_review$(EXE) : test_cpex45_review.c $(CGNSLIB)
 	$(CC) $(COPTS) $(CEOUT)$@ test_cpex45_review.c $(LDLIBS) $(CLIBS) -lm
+	$(STRIP) $@
+
+#----------
+
+test_ho_compliance$(EXE) : test_ho_compliance.c ho_basis_eval.h $(CGNSLIB)
+	$(CC) $(COPTS) $(CEOUT)$@ test_ho_compliance.c $(LDLIBS) $(CLIBS) -lm
 	$(STRIP) $@
 
 #----------
