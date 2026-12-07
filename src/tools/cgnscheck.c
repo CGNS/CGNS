@@ -6414,12 +6414,12 @@ static void check_solution (int ns)
     }
 
     /* CPEX 0045 Validation: CellCenter with InterpolationDegrees MUST have PointSet */
-    if (location == CGNS_ENUMV(CellCenter) && os > 0)
+    if (location == CGNS_ENUMV(CellCenter) && has_interp_order)
     {
         int has_order;
         int temp_os, temp_ot;
         int ierr_order = cg_sol_interpolation_degree_read(cgnsfn, cgnsbase, cgnszone, ns, &temp_os, &temp_ot);
-        has_order = (ierr_order == CG_OK && (temp_os > 0 || temp_ot > 0));
+        has_order = (ierr_order == CG_OK);
 
         if (has_order && !has_ptset)
         {
@@ -6475,7 +6475,7 @@ static void check_solution (int ns)
     if (!ho_len_check)
       datasize = 0;     /* 0 disables the field-length comparison below */
     else if (location == CGNS_ENUMV(InterpolationPoints) ||
-        (location == CGNS_ENUMV(CellCenter) && os > 0))
+        (location == CGNS_ENUMV(CellCenter) && has_interp_order))
     {
       /* CellCenter+InterpolationDegrees is the legacy back-compat path;
        * size it like InterpolationPoints so cgnscheck does not flag a
@@ -7975,11 +7975,13 @@ static void check_family (int fam)
          * enumerator ("outside this standard"), so it is not invalid -- but the
          * standard defines neither its basis nor its N_DOFs, so nothing about
          * it can be validated. */
-        if (it == CGNS_ENUMV(InterpolationTypeUserDefined)) {
+        if (it == CGNS_ENUMV(InterpolationTypeUserDefined) ||
+            it == CGNS_ENUMV(InterpolationTypeNull)) {
             warning(2, "SolutionInterpolation \"%s\": InterpolationType is "
-                       "UserDefined, whose basis and degree-of-freedom count "
+                       "%s, whose basis and degree-of-freedom count "
                        "CPEX-0045 does not define; size and basis validation "
-                       "was not performed.", name);
+                       "was not performed.", name,
+                       cg_InterpolationTypeName(it));
         }
         else if (it != CGNS_ENUMV(ParametricLagrange) &&
             it != CGNS_ENUMV(ParametricMonomialsPascal) &&
@@ -8066,29 +8068,50 @@ static void check_family (int fam)
             continue;
         }
 
-        /* Validate: Get expected size for this element type and orders */
-        int tmp_i2;
-        if (cg_solution_lagrange_interpolation_size(etype, os, ot, &tmp_i2) != CG_OK) {
-            error("SolutionInterpolation \"%s\": cg_solution_lagrange_interpolation_size failed "
-                  "for element type %s with degrees (spatial=%d, temporal=%d)",
-                  name, cg_ElementTypeName(etype), os, ot);
+        /* The standard defines neither basis nor count for these two, and
+         * they store no points: nothing further can be checked. */
+        if (it == CGNS_ENUMV(InterpolationTypeUserDefined) ||
+            it == CGNS_ENUMV(InterpolationTypeNull))
             continue;
-        }
-        i = tmp_i2;
-        if (i <= 0) {
-            error("SolutionInterpolation \"%s\": Invalid size %lld for element type %s with degrees (spatial=%d, temporal=%d)",
-                  name, (long long)i, cg_ElementTypeName(etype), os, ot);
+
+        /* A modal basis stores no points; its count is the monomial count,
+         * not the Lagrange one. */
+        if (it == CGNS_ENUMV(ParametricMonomialsPascal) ||
+            it == CGNS_ENUMV(CartesianMonomialsPascal)) {
+            int nmono;
+            if (cg_solution_monomial_size(etype, os, ot, &nmono) != CG_OK)
+                error("SolutionInterpolation \"%s\": monomial count for %s at "
+                      "degrees (spatial=%d, temporal=%d) cannot be computed",
+                      name, cg_ElementTypeName(etype), os, ot);
+            else if (verbose)
+                printf ("    SolutionInterpolation N_DOFs=%d (modal)\n", nmono);
             continue;
         }
 
-        /* The *stored* point count, not the complete-space cardinality: an
-         * incomplete (serendipity) space carries fewer, and comparing i entries
-         * of a buffer only npts_stored of which were filled would read
-         * uninitialised memory and report a spurious mismatch. */
-        npts_stored = i;
-        if (cg_solution_interpolation_npoints_read(cgnsfn, cgnsbase, fam, n,
-                                                   &npts_stored) != CG_OK)
-            npts_stored = i;
+        /* The stored point count sizes the buffers: for an incomplete
+         * (serendipity) space it is smaller than the complete-space
+         * cardinality.  CG_NODE_NOT_FOUND: no points are stored or
+         * referenced.  CG_ERROR arises for an IsoParametric node whose family
+         * holds several mesh nodes of the element family; that reference is
+         * resolved per element and is legal, so it is not a defect of the
+         * file. */
+        npts_stored = 0;
+        ierr = cg_solution_interpolation_npoints_read(cgnsfn, cgnsbase, fam, n,
+                                                      &npts_stored);
+        if (ierr == CG_ERROR && it == CGNS_ENUMV(IsoParametric)) {
+            if (verbose)
+                printf ("    SolutionInterpolation IsoParametric reference is "
+                        "resolved per element (several mesh nodes in the "
+                        "family)\n");
+            continue;
+        }
+        if (ierr == CG_ERROR) {
+            error("SolutionInterpolation \"%s\": the stored point count could "
+                  "not be read: %s", name, cg_get_error());
+            continue;
+        }
+        if (ierr != CG_OK || npts_stored <= 0) continue;
+        i = npts_stored;
 
         pu = (double*) malloc((cgsize_t) i * sizeof(double) );
         pv = (double*) malloc((cgsize_t) i * sizeof(double) );
@@ -8175,7 +8198,8 @@ static void check_family (int fam)
         }
         }
         else if (ierr == CG_ERROR)
-          error_exit("cg_solution_interpolation_points_read");
+          error("SolutionInterpolation \"%s\": control points could not be "
+                "read: %s", name, cg_get_error());
         free(pu);free(pv);free(pw);free(pt);
     }
 

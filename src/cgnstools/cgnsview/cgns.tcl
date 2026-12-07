@@ -53,8 +53,8 @@ array set CGNSnodes {
   ElementInterpolation         {0 ElementInterpolation_t I4 1 1}
   SolutionInterpolation        {0 SolutionInterpolation_t I4 3 1}
   LagrangeControlPoints        {1 DataArray_t R8 {} 0}
-  InterpolationType            {1 InterpolationType_t I4 1 0}
-  ControlPointDistribution {1 ControlPointDistribution_t I4 1 0}
+  InterpolationType            {1 InterpolationType_t C1 {} 0}
+  ControlPointDistribution {1 ControlPointDistribution_t C1 {} 0}
   InterpolationDegrees         {1 IndexArray_t I4 2 0}
   InterpolationMetadata        {1 UserDefinedData_t MT {} 1}
   CharacteristicLength         {1 DataArray_t R8 {} 0}
@@ -690,26 +690,25 @@ Constant or Frozen}}
       {ElementType, spatial degree, temporal degree} }
   LagrangeControlPoints {LagrangeControlPoints DataArray_t 1 R8 2 {dimension,NumberOfPoints} 
       {List of Control Points}}
-  InterpolationType_t {InterpolationType InterpolationType_t 1 I4 1 1 \
-      {InterpolationType_t
-      
-      types are: 0:Null, 1:UserDefined, 2:ParametricLagrange, 3:ParametricMonomialsPascal,\
-      4: CartesianMonomialsPascal, 5: IsoParametric}}
+  InterpolationType_t {InterpolationType InterpolationType_t 1 C1 1 {length of string} \
+      {one of: Null, UserDefined, ParametricLagrange, ParametricMonomialsPascal,\
+      CartesianMonomialsPascal or IsoParametric}}
   InterpolationDegrees {InterpolationDegrees IndexArray_t 1 I4 1 2 
       {spatial interpolation degree, temporal interpolation degree}}
   ControlPointDistribution_t {ControlPointDistribution \
-      ControlPointDistribution_t 1 I4 1 1 \
+      ControlPointDistribution_t {0,1} C1 1 {length of string} \
       {ControlPointDistribution_t
 
       Parametric-space distribution of the Lagrange control points.
       Recommended, not required: the stored coordinates alone determine the
       basis, and on conflict the coordinates are authoritative.
 
-      values are: 0:Null, 1:UserDefined, 2:GaussLobattoLegendre,\
-      3:Equidistant, 4:GaussLegendre, 5:WarpAndBlend}}
+      one of: Null, UserDefined, GaussLobattoLegendre, Equidistant,\
+      GaussLegendre or WarpAndBlend}}
   InterpolationMetadata {InterpolationMetadata UserDefinedData_t {0,1} MT {} {} \
       {Container for CPEX-0045 interpolation metadata under a FlowSolution_t.
-      Holds CharacteristicLength and nothing else. The container exists so
+      Holds CharacteristicLength, ExpansionOrigin and TimeSlab, and nothing
+      else. The container exists so
       that the metadata is not one of the DataArray_t children of the
       FlowSolution_t, which are the solution fields.}}
   CharacteristicLength {CharacteristicLength DataArray_t 1 R8 {} {} \

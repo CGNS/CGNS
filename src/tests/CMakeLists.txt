@@ -690,6 +690,19 @@ if (CGNS_ENABLE_TESTS)
                                 cgnscheck_cpex45_slab_${_case}_default)
   endforeach()
 
+  # Legal files cgnscheck must not fail: a Null InterpolationType and a modal
+  # node at a degree whose Lagrange count would overflow; an IsoParametric
+  # reference that resolves per element, not at the family level.
+  foreach(_case null isoamb)
+    add_test(NAME cgnscheck_cpex45_chk_${_case}_strict
+             COMMAND cgnscheck -s cpex45_chk_${_case}.cgns)
+    set_tests_properties(cgnscheck_cpex45_chk_${_case}_strict PROPERTIES
+      PASS_REGULAR_EXPRESSION "checking complete"
+      FAIL_REGULAR_EXPRESSION "ERROR"
+      FIXTURES_REQUIRED CPEX45_REVIEW_FILES TIMEOUT 120)
+    list(APPEND DIST_NODE_TESTS cgnscheck_cpex45_chk_${_case}_strict)
+  endforeach()
+
   # The CPEX-0045 v4 worked example (sec:worked-example), as written by the
   # spec's own listing, must validate cleanly in both modes.
   set_tests_properties(test_worked_example PROPERTIES FIXTURES_SETUP WORKED_EXAMPLE_FILE)

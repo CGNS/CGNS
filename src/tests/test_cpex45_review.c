@@ -56,6 +56,13 @@
  *     written with cg_array_write, round-trip, rejected on open without
  *     CharacteristicLength or with another shape.  InterpolationDegrees on a
  *     Structured zone is ignored on read.
+ * 18. A PointRange high-order block is sized in a single write session and
+ *     after a zone of another IndexDimension was read; a modal node whose
+ *     degree-of-freedom count is not representable is rejected on open;
+ *     CharacteristicLength covers the cells of a point set, not its indices;
+ *     InterpolationPoints is refused on a BC_t; a ControlPointDistribution on
+ *     a node without control points is ignored.  Also writes the files the
+ *     cgnscheck_cpex45_chk_* tests read.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -1303,6 +1310,137 @@ static void test_time_slab_and_origin(void)
     cg_close(fn);
 }
 
+/* 18. Fixes from the audit of the library against the standard. */
+static void inject_distribution(int fn, const char *path, const char *value)
+{
+    int cgio;
+    double root, parent, id;
+    cgsize_t len = (cgsize_t)strlen(value);
+
+    REQUIRE(cg_get_cgio(fn, &cgio));
+    REQUIRE(cg_root_id(fn, &root));
+    if (cgio_get_node_id(cgio, root, path, &parent) ||
+        cgio_create_node(cgio, parent, "ControlPointDistribution", &id) ||
+        cgio_set_label(cgio, id, "ControlPointDistribution_t") ||
+        cgio_set_dimensions(cgio, id, "C1", 1, &len) ||
+        cgio_write_all_data(cgio, id, value)) {
+        fprintf(stderr, "inject distribution under %s failed\n", path);
+        exit(1);
+    }
+}
+
+static void test_audit_fixes(void)
+{
+    int fn, B, Z, Z2, F, S, si, ei, Fld, C, BC, dd, npts = 0;
+    cgsize_t pr[2] = {1, 2}, pl[2] = {2, 3}, one = 1, dv[12];
+    cgsize_t szs[9] = {3, 3, 3, 2, 2, 2, 0, 0, 0}, tri[3] = {1, 2, 3};
+    double d12[12] = {0}, h[2] = {1.0, 2.0};
+    int big[3];
+    CGNS_ENUMT(ControlPointDistribution_t) dist;
+
+    /* ---- PointRange block: field write in the session that created it, and
+     * cg_sol_size after a Structured zone was read last. */
+    REQUIRE(cg_open("cpex45_prange.cgns", CG_MODE_WRITE, &fn));
+    write_hex_tet_zone(fn, &B, &Z, &F);
+    REQUIRE(cgt_sol_lagrange_write(fn, B, F, "HexL", CGNS_ENUMV(HEXA_8), 1, 0, &si));
+    REQUIRE(cgt_sol_lagrange_write(fn, B, F, "TetL", CGNS_ENUMV(TETRA_4), 1, 0, &si));
+    REQUIRE(cg_sol_ptset_write(fn, B, Z, "FS", CGNS_ENUMV(InterpolationPoints),
+                               CGNS_ENUMV(PointRange), 2, pr, &S));
+    REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, S, 1, 0));
+    CHECK(cg_field_write(fn, B, Z, S, CGNS_ENUMV(RealDouble), "Density", d12,
+                         &Fld) == CG_OK,
+          "field write on a PointRange block in the write session");
+    REQUIRE(cg_zone_write(fn, B, "Zzz", szs, CGNS_ENUMV(Structured), &Z2));
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_prange.cgns", CG_MODE_READ, &fn) == CG_OK,
+          "PointRange block file opens");
+    CHECK(cg_sol_size(fn, 1, 1, 1, &dd, dv) == CG_OK && dd == 1 && dv[0] == 12,
+          "cg_sol_size of a PointRange block beside a Structured zone");
+    cg_close(fn);
+
+    /* ---- a modal node whose count is not representable */
+    REQUIRE(cg_open("cpex45_repr.cgns", CG_MODE_WRITE, &fn));
+    write_hex_tet_zone(fn, &B, &Z, &F);
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "HexM", CGNS_ENUMV(HEXA_8), 2, 0,
+                                            CGNS_ENUMV(ParametricMonomialsPascal), &si));
+    REQUIRE(cg_close(fn));
+    REQUIRE(cg_open("cpex45_repr.cgns", CG_MODE_MODIFY, &fn));
+    big[0] = (int)CGNS_ENUMV(HEXA_8);
+    big[1] = 1000;
+    big[2] = 1000;
+    set_i4(fn, "/Base/Fam/HexM", 3, big);
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_repr.cgns", CG_MODE_READ, &fn) != CG_OK &&
+          strstr(cg_get_error(), "not representable") != NULL,
+          "modal node with an unrepresentable count rejected on open");
+
+    /* ---- CharacteristicLength over a point set that names a boundary face;
+     * InterpolationPoints on a BC_t */
+    REQUIRE(cg_open("cpex45_clface.cgns", CG_MODE_WRITE, &fn));
+    write_hex_tet_zone(fn, &B, &Z, &F);
+    REQUIRE(cg_section_write(fn, B, Z, "Tri", CGNS_ENUMV(TRI_3), 3, 3, 0, tri, &C));
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "HexC", CGNS_ENUMV(HEXA_8), 2, 0,
+                                            CGNS_ENUMV(CartesianMonomialsPascal), &si));
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "TetC", CGNS_ENUMV(TETRA_4), 2, 0,
+                                            CGNS_ENUMV(CartesianMonomialsPascal), &si));
+    REQUIRE(cg_sol_ptset_write(fn, B, Z, "FS", CGNS_ENUMV(InterpolationPoints),
+                               CGNS_ENUMV(PointList), 2, pl, &S));
+    REQUIRE(cg_sol_interpolation_degree_write(fn, B, Z, S, 2, 0));
+    CHECK(cg_sol_characteristic_length_write(fn, B, Z, S, 1, 2, h) != CG_OK,
+          "CharacteristicLength counting the boundary face refused");
+    CHECK(cg_sol_characteristic_length_write(fn, B, Z, S, 1, 1, h) == CG_OK,
+          "CharacteristicLength over the one cell of the point set");
+    REQUIRE(cg_boco_write(fn, B, Z, "Wall", CGNS_ENUMV(BCWall),
+                          CGNS_ENUMV(PointList), 1, &one, &BC));
+    CHECK(cg_boco_gridlocation_write(fn, B, Z, BC,
+                                     CGNS_ENUMV(InterpolationPoints)) != CG_OK,
+          "InterpolationPoints refused on a BC_t");
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_clface.cgns", CG_MODE_READ, &fn) == CG_OK,
+          "point set naming a boundary face opens");
+    cg_close(fn);
+
+    /* ---- a distribution on a node without control points is ignored */
+    REQUIRE(cg_open("cpex45_distmodal.cgns", CG_MODE_WRITE, &fn));
+    write_hex_tet_zone(fn, &B, &Z, &F);
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "HexM", CGNS_ENUMV(HEXA_8), 2, 0,
+                                            CGNS_ENUMV(ParametricMonomialsPascal), &si));
+    REQUIRE(cg_close(fn));
+    REQUIRE(cg_open("cpex45_distmodal.cgns", CG_MODE_MODIFY, &fn));
+    inject_distribution(fn, "/Base/Fam/HexM", "Equidistant");
+    REQUIRE(cg_close(fn));
+    CHECK(cg_open("cpex45_distmodal.cgns", CG_MODE_READ, &fn) == CG_OK,
+          "distribution on a modal node is not grounds for rejection");
+    CHECK(cg_solution_interpolation_distribution_read(fn, 1, 1, 1, &dist) ==
+          CG_NODE_NOT_FOUND, "distribution on a modal node is ignored");
+    cg_close(fn);
+
+    /* ---- files for cgnscheck: a Null type, a modal node at high degree, and
+     * an IsoParametric reference a family-level read cannot resolve */
+    REQUIRE(cg_open("cpex45_chk_null.cgns", CG_MODE_WRITE, &fn));
+    write_hex_tet_zone(fn, &B, &Z, &F);
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "HexM", CGNS_ENUMV(HEXA_8), 2, 0,
+                                            CGNS_ENUMV(ParametricMonomialsPascal), &si));
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "HexHi", CGNS_ENUMV(HEXA_8), 1000, 2,
+                                            CGNS_ENUMV(ParametricMonomialsPascal), &si));
+    REQUIRE(cg_close(fn));
+    REQUIRE(cg_open("cpex45_chk_null.cgns", CG_MODE_MODIFY, &fn));
+    set_interp_type(fn, "/Base/Fam/HexM/InterpolationType", "Null");
+    REQUIRE(cg_close(fn));
+
+    REQUIRE(cg_open("cpex45_chk_isoamb.cgns", CG_MODE_WRITE, &fn));
+    write_hex_tet_zone(fn, &B, &Z, &F);
+    REQUIRE(cg_element_isoparametric_write(fn, B, F, "H8", CGNS_ENUMV(HEXA_8), &ei));
+    REQUIRE(cg_element_isoparametric_write(fn, B, F, "H27", CGNS_ENUMV(HEXA_27), &ei));
+    REQUIRE(cg_solution_interpolation_write(fn, B, F, "HexIso", CGNS_ENUMV(HEXA_8), 1, 0,
+                                            CGNS_ENUMV(IsoParametric), &si));
+    REQUIRE(cg_close(fn));
+    REQUIRE(cg_open("cpex45_chk_isoamb.cgns", CG_MODE_READ, &fn));
+    CHECK(cg_solution_interpolation_npoints_read(fn, 1, 1, 1, &npts) == CG_ERROR,
+          "family-level IsoParametric read with two mesh nodes is ambiguous");
+    cg_close(fn);
+}
+
 int main(void)
 {
     if (cg_set_file_type(CG_FILE_HDF5)) { /* fall back to the default */ }
@@ -1323,6 +1461,7 @@ int main(void)
     test_lagrange_spaces();
     test_iso_undefined_tag();
     test_time_slab_and_origin();
+    test_audit_fixes();
     if (nfail) {
         fprintf(stderr, "%d check(s) failed\n", nfail);
         return 1;

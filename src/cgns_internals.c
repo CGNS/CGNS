@@ -1834,22 +1834,67 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
  *
  * Shape validation runs here, at open time, so a malformed node is caught when
  * the file is opened rather than when someone happens to read it.  It works from
- * the structures cgi_read_user_data has already populated, so unlike the v3
- * arrangement it issues no cgio calls of its own. */
-/* |E| of a high-order block, the element count CharacteristicLength must
- * cover: the size of the point set, or every cell (element dimension ==
- * CellDimension) of the zone for a whole-zone block.  CG_NODE_NOT_FOUND when
- * the zone has no sections, so there is nothing to compare against. */
+ * the structures cgi_read_user_data has already populated; the only array
+ * contents it reads are the two values of TimeSlab. */
+/* |E| of a high-order block, the element count CharacteristicLength and
+ * ExpansionOrigin must cover: the number of cells (element dimension ==
+ * CellDimension) the block covers.  For a point set that is the number of
+ * listed indices that name a cell -- a non-cell or unmatched index adds
+ * nothing and a repeated one counts each time, as for the field arrays.
+ * CG_NODE_NOT_FOUND when the zone has no sections, so there is nothing to
+ * compare against. */
+#define CGI_HO_COUNT_CELLS (-2)
+
 int cgi_charlen_block_nelem(const cgns_sol *sol, const cgns_zone *zone,
                             int cell_dim, cgsize_t *nelem)
 {
     *nelem = 0;
-    if (sol->ptset != NULL) {
+    if (sol->ptset == NULL) {
+        if (zone == NULL || zone->nsections <= 0) return CG_NODE_NOT_FOUND;
+        return cgi_ho_zone_ncells(zone, cell_dim, nelem);
+    }
+    if (zone == NULL || zone->nsections <= 0 ||
+        zone->type != CGNS_ENUMV(Unstructured)) {
         *nelem = sol->ptset->size_of_patch;
         return CG_OK;
     }
-    if (zone == NULL || zone->nsections <= 0) return CG_NODE_NOT_FOUND;
-    return cgi_ho_zone_ncells(zone, cell_dim, nelem);
+    if (sol->ptset->type == CGNS_ENUMV(PointRange)) {
+        cgsize_t rmin[12] = {0}, rmax[12] = {0};
+
+        if (cgi_ptset_range((cgns_ptset *)sol->ptset, zone->index_dim, rmin, rmax))
+            return CG_ERROR;
+        return cgi_ho_datasize_range(zone->index_dim, cell_dim, zone, NULL,
+                                     CGI_HO_COUNT_CELLS, 0, rmin[0], rmax[0],
+                                     nelem);
+    }
+    if (sol->ptset->type == CGNS_ENUMV(PointList)) {
+        int ndim, ret;
+        cgsize_t dv[CGIO_MAX_DIMENSIONS], *pnts;
+
+        if (cgio_get_dimensions(cg->cgio, sol->ptset->id, &ndim, dv)) {
+            cg_io_error("cgio_get_dimensions");
+            return CG_ERROR;
+        }
+        if (ndim != 2 || dv[0] != zone->index_dim ||
+            dv[1] != sol->ptset->npts) {
+            cgi_error("Invalid dimensions for PointList '%s'",
+                      sol->ptset->name);
+            return CG_ERROR;
+        }
+        pnts = CGNS_NEW(cgsize_t, dv[0] * dv[1]);
+        if (cgi_read_int_data(sol->ptset->id, sol->ptset->data_type,
+                              dv[0] * dv[1], pnts)) {
+            CGNS_FREE(pnts);
+            return CG_ERROR;
+        }
+        ret = cgi_ho_datasize_list(zone->index_dim, cell_dim, zone, NULL,
+                                   CGI_HO_COUNT_CELLS, 0, pnts,
+                                   sol->ptset->npts, nelem);
+        CGNS_FREE(pnts);
+        return ret;
+    }
+    *nelem = sol->ptset->size_of_patch;
+    return CG_OK;
 }
 
 static int cgi_check_interp_metadata(const cgns_sol *sol, const cgns_zone *zone,
@@ -2336,7 +2381,7 @@ int cgi_read_sol(int in_link, double parent_id, int *nsols, cgns_sol **sol,
             else if (sol[0][s].ptset->type == CGNS_ENUMV(PointRange)) {
                 cgsize_t range_min[12] = {0}, range_max[12] = {0};
                 
-                if (cgi_ptset_range(sol[0][s].ptset,range_min,range_max)) {
+                if (cgi_ptset_range(sol[0][s].ptset,Idim,range_min,range_max)) {
                     goto error_free_id;
                 }
                 
@@ -5580,6 +5625,17 @@ int cgi_read_element_interpolation(cgns_elementInterpolation *eltinterpolation)
         return CG_ERROR;
     }
 
+    /* A distribution name on a node that stores no control points has
+     * nothing to describe.  It is not grounds for rejection: it is ignored. */
+    if (eltinterpolation->lagrangeDist != NULL && eltinterpolation->lagrangePts == NULL) {
+        cgi_warning("ElementInterpolation_t node '%s' has a ControlPointDistribution but no "
+                    "LagrangeControlPoints; the distribution is ignored",
+                    eltinterpolation->name);
+        cgi_free_array(eltinterpolation->lagrangeDist);
+        CGNS_FREE(eltinterpolation->lagrangeDist);
+        eltinterpolation->lagrangeDist = 0;
+    }
+
     return CG_OK;
 
 err_free:
@@ -5736,6 +5792,25 @@ int cgi_read_solution_interpolation(cgns_solutionInterpolation *sltinterpolation
     if (cgi_check_interp_key(sltinterpolation->type, 1,
             sltinterpolation->interpolationName, sltinterpolation->name))
         return CG_ERROR;
+
+    /* The operative degree limit is that the degree-of-freedom count be
+     * representable, not the cap above.  A modal count is fixed by the key,
+     * so it is checked here as the writer checks it; a Lagrange count is the
+     * extent of the stored points, checked with them below. */
+    if (sltinterpolation->interpolationName == CGNS_ENUMV(ParametricMonomialsPascal) ||
+        sltinterpolation->interpolationName == CGNS_ENUMV(CartesianMonomialsPascal)) {
+        int ndofs;
+        if (cg_solution_monomial_size(sltinterpolation->type,
+                sltinterpolation->spatialDegree,
+                sltinterpolation->temporalDegree, &ndofs) != CG_OK) {
+            cgi_error("SolutionInterpolation_t node '%s': the degree-of-freedom "
+                      "count at degrees (spatial=%d, temporal=%d) is not "
+                      "representable", sltinterpolation->name,
+                      sltinterpolation->spatialDegree,
+                      sltinterpolation->temporalDegree);
+            return CG_ERROR;
+        }
+    }
     
      /* DataArray_t:
      Required: none
@@ -5887,6 +5962,17 @@ int cgi_read_solution_interpolation(cgns_solutionInterpolation *sltinterpolation
             sltinterpolation->name, &sltinterpolation->lagrangeDist)) {
         cgi_free_solution_interpolation(sltinterpolation);
         return CG_ERROR;
+    }
+
+    /* A distribution name on a node that stores no control points has
+     * nothing to describe.  It is not grounds for rejection: it is ignored. */
+    if (sltinterpolation->lagrangeDist != NULL && sltinterpolation->lagrangePts == NULL) {
+        cgi_warning("SolutionInterpolation_t node '%s' has a ControlPointDistribution but no "
+                    "LagrangeControlPoints; the distribution is ignored",
+                    sltinterpolation->name);
+        cgi_free_array(sltinterpolation->lagrangeDist);
+        CGNS_FREE(sltinterpolation->lagrangeDist);
+        sltinterpolation->lagrangeDist = 0;
     }
 
     return CG_OK;
@@ -8775,7 +8861,7 @@ int cgi_datasize(int ndim, cgsize_t *dims,
                 (location == CGNS_ENUMV( KFaceCenter ) && j!=2)) DataSize[j]--;
         }
     } else if (location==CGNS_ENUMV(InterpolationPoints)) {
-        cgi_error("Internal error --> should never call cgi_datasize with InterpolationPoints solution");
+        cgi_error("GridLocation InterpolationPoints is valid only on a FlowSolution_t");
         return CG_ERROR;
     }
     else {
@@ -8873,6 +8959,12 @@ static int cgi_ho_ndofs(const cgns_family *family,
     int n, npe;
 
     *ndofs = 0;
+    /* Counting mode: one per cell, so the sizing walks return the number of
+     * cells a block covers (cgi_charlen_block_nelem). */
+    if (spatialDegree == CGI_HO_COUNT_CELLS) {
+        *ndofs = 1;
+        return CG_OK;
+    }
     if (family == NULL) return CG_NODE_NOT_FOUND;
     if (cg_element_basic_element_type(el_type, &basic)) return CG_ERROR;
 
@@ -13220,8 +13312,11 @@ cgsize_t cgi_element_data_size(CGNS_ENUMT(ElementType_t) type,
     return size;
 }
 
-/* Get the range for the given point set */
-int cgi_ptset_range(cgns_ptset *ptset, cgsize_t *range_min, cgsize_t *range_max)
+/* Get the range for the given point set.  index_dim is the IndexDimension of
+ * the zone that holds it, passed by the caller: the file-reader's current
+ * value is not that of an arbitrary zone, and is unset in a write session. */
+int cgi_ptset_range(cgns_ptset *ptset, int index_dim, cgsize_t *range_min,
+                    cgsize_t *range_max)
 {
   int i, ret, ndim;
   cgsize_t dim_vals[CGIO_MAX_DIMENSIONS];
@@ -13235,16 +13330,16 @@ int cgi_ptset_range(cgns_ptset *ptset, cgsize_t *range_min, cgsize_t *range_max)
 
   /* cgi_read_int_data() reads the node's entire declared payload
    * regardless of the count passed to it, so the buffer must be sized
-   * from the node's own dimensions -- not assumed to be npts * Idim --
-   * and that shape must hold [Idim, 2] before the min/max unpacking
-   * below indexes up to pnts[2*Idim-1]. */
+   * from the node's own dimensions -- not assumed to be npts * index_dim --
+   * and that shape must hold [index_dim, 2] before the min/max unpacking
+   * below indexes up to pnts[2*index_dim-1]. */
   if (cgio_get_dimensions(cg->cgio, ptset->id, &ndim, dim_vals)) {
     cg_io_error("cgio_get_dimensions");
     return CG_ERROR;
   }
-  if (ndim != 2 || dim_vals[0] != Idim || dim_vals[1] != 2) {
+  if (ndim != 2 || dim_vals[0] != index_dim || dim_vals[1] != 2) {
     cgi_error("Invalid dimensions for point set '%s': expected [%d, 2]",
-        ptset->name, Idim);
+        ptset->name, index_dim);
     return CG_ERROR;
   }
 
@@ -13258,9 +13353,9 @@ int cgi_ptset_range(cgns_ptset *ptset, cgsize_t *range_min, cgsize_t *range_max)
     return CG_ERROR;
   }
 
-  for (i=0; i<Idim; i++) {
+  for (i=0; i<index_dim; i++) {
     range_min[i] = pnts[i];
-    range_max[i] = pnts[i+Idim];
+    range_max[i] = pnts[i+index_dim];
   }
 
   CGNS_FREE(pnts);

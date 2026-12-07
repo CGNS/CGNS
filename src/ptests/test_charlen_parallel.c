@@ -12,7 +12,7 @@
  * catch a collective-participation or global-offset error.
  *
  * Structure mirrors test_high_order_parallel.c:
- *   - node creation is collective, the range writes are independent;
+ *   - node creation is collective, and every rank makes the range write;
  *   - every rank writes its own contiguous run of elements, together covering
  *     [1, N] with no gap and no overlap;
  *   - the verify phase is deliberately cross-rank -- each rank checks the slab

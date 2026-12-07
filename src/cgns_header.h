@@ -1668,7 +1668,8 @@ void cgi_array_print(char *routine, cgns_array *array);
 cgsize_t cgi_element_data_size(CGNS_ENUMT(ElementType_t) type,
 			       cgsize_t nelems, const cgsize_t *connect, const cgsize_t *connect_offset);
 
-int cgi_ptset_range(cgns_ptset *ptset, cgsize_t *range_min, cgsize_t *range_max);
+int cgi_ptset_range(cgns_ptset *ptset, int index_dim, cgsize_t *range_min,
+                    cgsize_t *range_max);
 
 /* free memory */
 void cgi_free_file(cgns_file *cg);

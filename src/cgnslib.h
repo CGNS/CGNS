@@ -1289,13 +1289,10 @@ CGNSDLL int cg_nsolution_interpolation_read(int fn, int bn, int fam, int *ns);
 CGNSDLL int cg_solution_lagrange_interpolation_count(int fn, int bn, int fam, CGNS_ENUMT(ElementType_t) t,
                                                      int os, int ot, int *cnt);
 
-/* Bidirectional lookup with fallback (CPEX-0045's solution-interpolation
- * rule -- cited here without a v3/v4 draft label or section number, since
- * the draft numbering this comment was originally written against is not
- * guaranteed to match the section numbering of whichever revision merged):
- * searches for an exact (et, os, ot) match first; if absent, falls back to the
- * basic (order-1/linear) element type for et and searches again. Returns
- * CG_NODE_NOT_FOUND if neither is present. */
+/* Lookup by (element type, os, ot).  et is reduced to its basic (linear)
+ * type, which is the type every SolutionInterpolation_t node is keyed by, and
+ * the nodes of the family are compared once.  Returns CG_NODE_NOT_FOUND if
+ * none matches. */
 CGNSDLL int cg_solution_interpolation_find(int fn, int bn, int fam, CGNS_ENUMT(ElementType_t) et,
                                            int os, int ot, int *sn, CGNS_ENUMT(InterpolationType_t) *it);
 

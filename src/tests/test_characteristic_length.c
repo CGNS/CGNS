@@ -342,8 +342,8 @@ static int test_per_axis(void)
         return 1;
     }
     for (i = 0; i < PHYSDIM * N_ELEM; i++) {
-        /* Relative comparison: values span 1e-6 to 1e4. */
-        if (fabs(h[i] - back[i]) > 1.e-12 * fabs(h[i])) {
+        /* The factors are stored as R8 and must round-trip exactly. */
+        if (h[i] != back[i]) {
             fprintf(stderr, "ERROR: h[%d] %g != %g\n", i, h[i], back[i]);
             return 1;
         }

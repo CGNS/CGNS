@@ -8458,7 +8458,7 @@ static int cgi_sol_size(int fn, int B, int Z, int S,
 
             cgsize_t range_min[12], range_max[12];
 
-            if (cgi_ptset_range(sol->ptset, range_min, range_max)) return CG_ERROR;
+            if (cgi_ptset_range(sol->ptset, zone->index_dim, range_min, range_max)) return CG_ERROR;
 
             ret = cgi_ho_datasize_range(zone->index_dim,cg->base[B-1].cell_dim,zone,hofam,sol->spatialDegree,
                               sol->temporalDegree, range_min[0], range_max[0], &dim_vals[0]);
@@ -8753,8 +8753,9 @@ int cg_sol_ptset_write(int fn, int B, int Z, const char *solname,
  *
  * \details
  * This function reads the InterpolationDegrees child node from a FlowSolution_t
- * node. The interpolation degrees must be set for element-based solutions
- * (GridLocation = CellCenter or other element-based locations).
+ * node. The child is present on a high-order solution, whose GridLocation is
+ * InterpolationPoints (CellCenter with a point set is accepted for files of
+ * earlier drafts).
  *
  * \par Precedence relative to SolutionInterpolation_t (CPEX-0045 §4.3):
  * The per-zone InterpolationDegrees pair and the per-family
@@ -8838,9 +8839,10 @@ int cg_sol_interpolation_degree_read(int fn, int B, int Z, int S,
  * \return    CG_OK on success, CG_ERROR on failure
  *
  * \details
- * This function writes an InterpolationDegrees DataArray_t child node under
- * the specified FlowSolution_t node. The FlowSolution must be element-based
- * (GridLocation = CellCenter or similar).
+ * This function writes an InterpolationDegrees IndexArray_t child node under
+ * the specified FlowSolution_t node. The FlowSolution_t must have GridLocation
+ * InterpolationPoints; CellCenter is accepted only with a PointRange or
+ * PointList.
  *
  * The InterpolationDegrees array contains [spatialDegree, temporalDegree]:
  * - spatialDegree: Polynomial degree for spatial interpolation
@@ -8862,7 +8864,7 @@ int cg_sol_interpolation_degree_read(int fn, int B, int Z, int S,
  * Example:
  * \code
  * int sol_idx;
- * cg_sol_write(fn, B, Z, "FlowSolution", CellCenter, &sol_idx);
+ * cg_sol_write(fn, B, Z, "FlowSolution", InterpolationPoints, &sol_idx);
  * cg_sol_interpolation_degree_write(fn, B, Z, sol_idx, 2, 0);  // Quadratic spatial, no temporal
  * \endcode
  */
@@ -9367,8 +9369,9 @@ static int cgi_check_charlen_allowed(int B, int Z, const cgns_sol *sol,
  * its contents, which a distributed writer must be able to do independently.
  * Creating a node is a collective operation: every rank must call this, with
  * identical arguments, including a rank that owns no elements of the block.
- * The subsequent range writes are independent, each rank supplying only the
- * elements it owns.
+ * In the subsequent range writes each rank supplies only the elements it
+ * owns; in a parallel file every rank still makes the call, the transfer being
+ * collective by default.
  *
  * Calling it when the array already exists is not an error and does not
  * disturb the contents, so a serial writer may call it unconditionally.
@@ -13125,6 +13128,12 @@ int cg_boco_gridlocation_write(int fn, int B, int Z,
     boco = cgi_get_boco(cg, B, Z, BC);
     if (boco==0) return CG_ERROR;
 
+    /* CPEX-0045: InterpolationPoints is valid only on FlowSolution_t */
+    if (location == CGNS_ENUMV(InterpolationPoints)) {
+        cgi_error("GridLocation InterpolationPoints is valid only under "
+                  "FlowSolution_t, not under BC_t");
+        return CG_ERROR;
+    }
     if (cgi_check_location(cg->base[B-1].cell_dim,
             cg->base[B-1].zone[Z-1].type, location)) return CG_ERROR;
 #ifdef CG_FIX_BC_CELL_CENTER
@@ -17980,9 +17989,9 @@ static int cgi_validate_spatial_ptrs(int dim, CGNS_ENUMT(ElementType_t) type,
  * - 2D elements (TRI, QUAD): pu and pv required, pw must be NULL
  * - 3D elements (TETRA, PENTA, PYRA, HEXA): pu, pv, and pw all required
  *
- * **Coordinate Ordering:** Control points are ordered according to the high-order
- * convention defined in CPEX0045 (e.g., Pascal Triangle recursion for simplicial
- * elements, tensor product ordering for hexahedral elements).
+ * **Coordinate Ordering:** Control points are listed in the node order of the
+ * element type, principal vertices first, the order in which the connectivity
+ * of the element lists its nodes.
  *
  * **Coordinate Ranges:**
  * - Quadrilateral/hexahedral elements: the bi-unit cube [-1, 1]^d
@@ -18782,16 +18791,17 @@ static int cgi_isoparam_mesh_node(const cgns_family *family,
  *
  * **Example:** 2D QUAD_9 with SpatialDegree=2, TemporalDegree=1:
  * - Total points = 9 × 2 = 18
- * - pu[0..8] = u-coords at t=0, pu[9..17] = u-coords at t=1
- * - pv[0..8] = v-coords at t=0, pv[9..17] = v-coords at t=1
- * - pt[0..8] = 0.0, pt[9..17] = 1.0
+ * - pu[0..8] = u-coords at the first time level, pu[9..17] at the second
+ * - pv[0..8] = v-coords at the first time level, pv[9..17] at the second
+ * - pt[0..8] = -1.0, pt[9..17] = 1.0
  *
- * **Coordinate Ordering:** Control points within each time level are ordered
- * according to CPEX0045 conventions (Pascal Triangle for simplicial, tensor
- * product for hexahedral).
+ * **Coordinate Ordering:** The spatial set is repeated for each time level, in
+ * the same order at every level, the time level varying slowest.
  *
- * **Temporal Coordinates:** Typically normalized to [0,1]. For higher temporal
- * degrees, intermediate levels are included (e.g., TemporalDegree=2 uses t=0, 0.5, 1).
+ * **Temporal Coordinates:** The parametric time tau lies in [-1,1]; the
+ * physical interval it maps to is recorded in TimeSlab.  Higher temporal
+ * degrees have intermediate levels (e.g. TemporalDegree=2 with equidistant
+ * levels uses tau = -1, 0, 1).
  *
  * Example for QUAD_9 with temporal_degree=1:
  * \code
@@ -19313,7 +19323,8 @@ int cg_solution_interpolation_write(int fn, int bn, int fam, const char * node_n
  *
  * **Ordering Convention:**
  * - Spatial ordering within each time level follows CPEX-0045
- * - Time levels are ordered sequentially (all points at t=0, then t=1, etc.)
+ * - Time levels are ordered sequentially (all points of the first level, then
+ *   the second, etc.); the parametric time lies in [-1,1]
  * - See cg_element_interpolation_points_write() for spatial ordering details
  *
  * **Example for QUAD_9 with TemporalDegree=1 (18 total points):**
@@ -19325,9 +19336,11 @@ int cg_solution_interpolation_write(int fn, int bn, int fam, const char * node_n
  * int idx = 0;
  * double u_vals[3] = {-1, 0, 1};
  * double v_vals[3] = {-1, 0, 1};
- * double t_vals[2] = {0.0, 1.0};  // Two time levels
+ * double t_vals[2] = {-1.0, 1.0};  // Two time levels, parametric time in [-1,1]
  *
- * // Tensor product: time varies slowest
+ * // Time varies slowest.  The spatial order here is illustrative only; any
+ * // order is permitted for a solution node, provided it is the order of the
+ * // field data.
  * for (int t = 0; t < 2; t++) {
  *     for (int j = 0; j < 3; j++) {          // v-direction
  *         for (int i = 0; i < 3; i++) {      // u-direction (varies fastest)
@@ -19972,9 +19985,8 @@ int cg_element_interpolation_distribution_write(int fn, int bn, int fam, int en,
  * \brief Read ControlPointDistribution attribute from an
  *        ElementInterpolation_t node.
  *
- * Returns CG_NODE_NOT_FOUND if the attribute is absent.  Strict CPEX-0045
- * conformance requires the attribute when the interpolation type is
- * ParametricLagrange; cgnscheck enforces that.
+ * Returns CG_NODE_NOT_FOUND if the attribute is absent.  The attribute is
+ * recommended, not required.
  */
 int cg_element_interpolation_distribution_read(int fn, int bn, int fam, int en,
                                                CGNS_ENUMT(ControlPointDistribution_t) *dist)
