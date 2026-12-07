@@ -168,13 +168,13 @@ static void hoe_legendre(int n, double x, double *P)
 /* Generators of the space at u (dim coordinates). */
 static void hoe_space_eval(const hoe_space *s, const double *u, double *psi)
 {
-    double Pu[8], Pv[8], Pw[8], om = 0.0, a = 0.0, b = 0.0;
-    int m, apex = 0, d = hoe_dim(s->shape);
+    double Pu[8], Pv[8], Pw[8];
+    int m, d = hoe_dim(s->shape);
 
     if (s->shape == HOE_PYRA) {
-        om = 1.0 - 0.5 * (1.0 + u[2]); /* 1 - zeta */
-        if (om < 1e-14) apex = 1;
-        else { a = u[0] / om; b = u[1] / om; }
+        const double om = 1.0 - 0.5 * (1.0 + u[2]); /* 1 - zeta */
+        const int apex = om < 1e-14;
+        const double a = apex ? 0.0 : u[0] / om, b = apex ? 0.0 : u[1] / om;
         hoe_legendre(s->p, a, Pu);
         hoe_legendre(s->p, b, Pv);
         for (m = 0; m < s->n; m++) {
