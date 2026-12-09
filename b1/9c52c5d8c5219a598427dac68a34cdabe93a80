@@ -1,0 +1,21 @@
+src/Makefile.in
+  s_b4e15459d46dae::t_5675da223b20df 77
+src/tests/Makefile.in
+  s_b4e15459d46dae::t_2c71ab28117ece 80,158-159,161-165,168-171,174,177-209,233,390,410
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b19c52c5d8c5219a598427dac68a34cdabe93a80",
+  "prompts": {},
+  "sessions": {
+    "s_b4e15459d46dae": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5df5ac4f-6ba9-440e-af67-052642b8fc9b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}
