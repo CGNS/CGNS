@@ -1,0 +1,43 @@
+src/ptests/para_high_order.c
+  s_f7de8cf17000f5::t_8587d2991ce385 163,334
+src/tests/CMakeLists.txt
+  s_f7de8cf17000f5::t_8bb3b377c78297 66-67,69-70,112-113,361,368,559-648
+src/tests/Makefile.in
+  s_f7de8cf17000f5::t_804db3e31760c7 50-53,119-133,200-222,425-448
+src/tests/test_3d_elements.c
+  s_f7de8cf17000f5::t_b7a74731366172 157,163
+src/tests/test_distribution_nodes.c
+  s_f7de8cf17000f5::t_ea936f86f140aa 1-336
+src/tests/test_error_handling.c
+  s_f7de8cf17000f5::t_0eec63b220608a 655,657-660
+src/tests/test_hexa_order2.c
+  s_f7de8cf17000f5::t_6273f2ccaa9205 32,38-39
+src/tests/test_high_order_hexa.c
+  s_f7de8cf17000f5::t_637f9f84528f46 36
+src/tests/test_high_order_quad.c
+  s_f7de8cf17000f5::t_57ee1e1d82eff1 32
+src/tests/test_isoparametric.c
+  s_f7de8cf17000f5::t_46678707cbb60a 48,206
+src/tests/test_mixed_ho.c
+  s_f7de8cf17000f5::t_8c9ab3b71d7069 41
+src/tests/test_spacetime.c
+  s_f7de8cf17000f5::t_fae86f87237027 15,317
+src/tests/test_worked_example.c
+  s_f7de8cf17000f5::t_555f045b88db6d 1-408
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ed990c634ea40c86f0dafeef9414c6a97e8f8372",
+  "prompts": {},
+  "sessions": {
+    "s_f7de8cf17000f5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "aabd2ebf-5424-4b97-8144-257919773582",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}

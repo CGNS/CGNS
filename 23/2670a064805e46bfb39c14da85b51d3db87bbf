@@ -1,0 +1,23 @@
+src/cgnslib.c
+  s_8b56d147d00048::t_e07d21cbb0eb4d 9340-9341,9481-9491
+src/pcgnslib.c
+  s_8b56d147d00048::t_2ca21236e399e8 1969-1977,1980
+src/ptests/test_charlen_parallel.c
+  s_8b56d147d00048::t_7d01cf2290ee09 4-9,11-12,148-152
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "232670a064805e46bfb39c14da85b51d3db87bbf",
+  "prompts": {},
+  "sessions": {
+    "s_8b56d147d00048": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "44abbd12-5745-4fb8-8f4d-d834aaa1a730",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}
