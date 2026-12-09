@@ -80,24 +80,180 @@ cgns_posit posit_stack[CG_MAX_GOTO_DEPTH+1];
  *          Internal functions                 *
 \***********************************************************************/
 
+/* Largest block the library allocates. Objects larger than PTRDIFF_MAX
+   cannot be indexed safely, and no valid CGNS node approaches it. The
+   explicit comparison against it in each allocator also marks the size
+   as bounded for static analysis. */
+#define CGI_MAX_ALLOC_BYTES ((size_t)PTRDIFF_MAX)
+
+#if CG_SIZEOF_SIZE == 32
+#define CGI_MAX_CGSIZE ((cgsize_t)CG_MAX_INT32)
+#else
+#define CGI_MAX_CGSIZE ((cgsize_t)0x7FFFFFFFFFFFFFFFLL)
+#endif
+
+#ifdef CG_TEST_ALLOC_FAILURE
+/* Test hook: make allocations through cgi_malloc/cgi_realloc fail. After
+   'after' more successful allocations, the next 'count' fail (count < 0
+   fails all of them). after < 0 disables failures. */
+static long cgi_alloc_fail_after = -1;
+static long cgi_alloc_fail_count = 0;
+static long cgi_alloc_calls = 0;
+
+void cgi_test_fail_alloc(long after, long count)
+{
+    cgi_alloc_fail_after = after;
+    cgi_alloc_fail_count = count;
+    cgi_alloc_calls = 0;
+}
+
+long cgi_test_alloc_count(void)
+{
+    return cgi_alloc_calls;
+}
+
+static int cgi_test_alloc_fails(void)
+{
+    cgi_alloc_calls++;
+    if (cgi_alloc_fail_after < 0) return 0;
+    if (cgi_alloc_fail_after > 0) {
+        cgi_alloc_fail_after--;
+        return 0;
+    }
+    if (cgi_alloc_fail_count == 0) return 0;
+    if (cgi_alloc_fail_count > 0) cgi_alloc_fail_count--;
+    return 1;
+}
+#define CGI_TEST_ALLOC_FAILS() cgi_test_alloc_fails()
+#else
+#define CGI_TEST_ALLOC_FAILS() 0
+#endif
+
+/* Checked product a*b. Returns 0 and stores the product, or 1 if it
+   overflows size_t. */
+int cgi_mul_size(size_t a, size_t b, size_t *prod)
+{
+    if (a != 0 && b > SIZE_MAX / a) return 1;
+    *prod = a * b;
+    return 0;
+}
+
+/* Number of values in a node with the given dimensions, read from the
+   file. Every dimension must be positive and the product must fit in
+   cgsize_t; no dimensions means a single value. Sets the error message
+   and returns CG_ERROR otherwise. */
+int cgi_dims_count(int ndim, const cgsize_t *dims, cgsize_t *count)
+{
+    int n;
+    cgsize_t total = 1;
+
+    if (ndim < 0 || ndim > CGIO_MAX_DIMENSIONS) {
+        cgi_error("invalid number of dimensions (%d)", ndim);
+        return CG_ERROR;
+    }
+    for (n = 0; n < ndim; n++) {
+        if (dims[n] <= 0) {
+            cgi_error("invalid dimension value (%" PRIdCGSIZE ")", dims[n]);
+            return CG_ERROR;
+        }
+        if (total > CGI_MAX_CGSIZE / dims[n]) {
+            cgi_error("node dimensions overflow the data size");
+            return CG_ERROR;
+        }
+        total *= dims[n];
+    }
+    *count = total;
+    return CG_OK;
+}
+
+/* Check that count values of data_type can be read from node_id into
+   memory: the byte count must not overflow and must be consistent with
+   what the file stores for the node. Call before allocating a buffer
+   whose size comes from the node's dimensions. */
+int cgi_check_node_data_size(double node_id, const char *data_type,
+                             cgsize_t count)
+{
+    size_t elem = size_of(data_type), nbytes;
+
+    if (elem == 0 || count < 0 ||
+        cgi_mul_size((size_t)count, elem, &nbytes) ||
+        nbytes > CGI_MAX_ALLOC_BYTES) {
+        cgi_error("node data size of %" PRIdCGSIZE " '%s' values is invalid",
+                  count, data_type);
+        return CG_ERROR;
+    }
+    if (cgio_check_data_size(cg->cgio, node_id, (cglong_t)nbytes)) {
+        cgi_error("node claims %" PRIdCGSIZE " '%s' values, more than the "
+                  "file stores for it", count, data_type);
+        return CG_ERROR;
+    }
+    return CG_OK;
+}
+
+/* Zeroed allocation of cnt elements of size bytes. Returns NULL with the
+   error message set on failure; never exits. A zero count allocates one
+   element so that success is never reported as NULL. */
 void *cgi_malloc(size_t cnt, size_t size)
 {
-    void *buf = calloc(cnt, size);
-    if (buf == NULL) {
-        cgi_error("calloc failed for %zu values of size %zu", cnt, size);
-        exit (1);
+    void *buf;
+
+    if (cnt == 0) cnt = 1;
+    if (size == 0) size = 1;
+    if (cnt > CGI_MAX_ALLOC_BYTES / size) {
+        cgi_error("allocation of %zu values of size %zu is too large",
+                  cnt, size);
+        return NULL;
     }
+    buf = CGI_TEST_ALLOC_FAILS() ? NULL : calloc(cnt, size);
+    if (buf == NULL)
+        cgi_error("calloc failed for %zu values of size %zu", cnt, size);
     return buf;
 }
 
+/* realloc that returns NULL with the error message set on failure,
+   leaving oldbuf allocated; never exits. */
 void *cgi_realloc(void *oldbuf, size_t bytes)
 {
-    void *buf = realloc(oldbuf, bytes);
-    if (buf == NULL) {
-        cgi_error("realloc failed for %zu bytes", bytes);
-        exit (1);
+    void *buf;
+
+    if (bytes == 0) bytes = 1;
+    if (bytes > CGI_MAX_ALLOC_BYTES) {
+        cgi_error("reallocation of %zu bytes is too large", bytes);
+        return NULL;
     }
+    buf = CGI_TEST_ALLOC_FAILS() ? NULL : realloc(oldbuf, bytes);
+    if (buf == NULL)
+        cgi_error("realloc failed for %zu bytes", bytes);
     return buf;
+}
+
+/* cgi_malloc for a signed count, as CGNS_NEW passes it. A negative count
+   is an error, not a huge unsigned value. */
+void *cgi_malloc_count(cglong_t cnt, size_t size)
+{
+    if (cnt < 0) {
+        cgi_error("invalid allocation count %" PRIdCGSIZE, (cgsize_t)cnt);
+        return NULL;
+    }
+    if ((cglong_t)(size_t)cnt != cnt) {
+        cgi_error("allocation count too large for this platform");
+        return NULL;
+    }
+    return cgi_malloc((size_t)cnt, size);
+}
+
+/* cgi_realloc for cnt elements of size bytes with checked arithmetic,
+   as CGNS_RENEW passes it. */
+void *cgi_realloc_count(void *oldbuf, cglong_t cnt, size_t size)
+{
+    size_t bytes;
+
+    if (cnt < 0 || (cglong_t)(size_t)cnt != cnt ||
+        cgi_mul_size((size_t)cnt, size, &bytes)) {
+        cgi_error("invalid reallocation count");
+        return NULL;
+    }
+    return cgi_realloc(oldbuf, bytes);
 }
 
 /***********************************************************************\
@@ -120,6 +276,11 @@ int cgi_read()
 
     if (cg->nbases==0) return CG_OK;
     cg->base = CGNS_NEW(cgns_base,cg->nbases);
+    if (cg->base == NULL) {
+        cg->nbases = 0;
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     for (b=0; b<cg->nbases; b++) cg->base[b].id = id[b];
     CGNS_FREE(id);
 
@@ -237,6 +398,7 @@ int cgi_read_all_base_children(double base_id, int* nnodes, _childnode_t** child
     }
     if (nchildren < 1) return CG_OK;
     idlist = CGNS_NEW(double, nchildren);
+    if (idlist == NULL) return CG_ERROR;
     if (cgio_children_ids(cg->cgio, base_id, 1, nchildren,
         &len, idlist)) {
         cg_io_error("cgio_children_ids");
@@ -249,6 +411,10 @@ int cgi_read_all_base_children(double base_id, int* nnodes, _childnode_t** child
         return CG_ERROR;
     }
     childlist = CGNS_NEW(_childnode_t, nchildren);
+    if (childlist == NULL) {
+        CGNS_FREE(idlist);
+        return CG_ERROR;
+    }
     nid = 0;
     for (nid = 0, n = 0; n < nchildren; n++) {
         /* Get the node label */
@@ -409,6 +575,10 @@ int cgi_read_base(cgns_base *base)
     for (n = 0; n < NofBaseLabel; n++) {
         if (nchildbylabel[n] == 0) continue;
         childbylabel[n] = CGNS_NEW(_childnode_t, nchildbylabel[n]);
+        if (childbylabel[n] == NULL) {
+            CGNS_FREE(childlist);
+            call_base_func(1)
+        }
         nchildbylabel[n] = 0;
     }
     for (n = 0; n < nchildren; n++) {
@@ -424,6 +594,10 @@ int cgi_read_base(cgns_base *base)
     if (base->nfamilies > 0) {
         /* read & save families */
         base->family = CGNS_NEW(cgns_family, base->nfamilies);
+        if (base->family == NULL) {
+            base->nfamilies = 0;
+            call_base_func(1)
+        }
         for (n=0; n<base->nfamilies; n++) {
             base->family[n].id = childbylabel[LabelFamily_t][n].id;
             base->family[n].link = cgi_read_link(childbylabel[LabelFamily_t][n].id);
@@ -454,9 +628,11 @@ int cgi_read_base(cgns_base *base)
 
      /* Descriptor_t, DataClass_t, DimensionalUnits_t */
     base->ndescr = nchildbylabel[LabelDescriptor_t];
-    call_base_func(cgi_read_DDD_from_list(0, childbylabel, nchildbylabel[LabelDescriptor_t],
+    n = cgi_read_DDD_from_list(0, childbylabel, nchildbylabel[LabelDescriptor_t],
         nchildbylabel[LabelDataClass_t], nchildbylabel[LabelDimensionalUnits_t],  &base->descr,
-        &base->data_class, &base->units))
+        &base->data_class, &base->units);
+    if (base->descr == NULL) base->ndescr = 0;
+    call_base_func(n)
 
      /* FlowEquationSet_t */
     call_base_func(cgi_read_equations_from_list(0, childbylabel[LabelFlowEquationSet_t],
@@ -491,11 +667,15 @@ int cgi_read_base(cgns_base *base)
         qsort(childlist, base->nzones, sizeof(_childnode_t), sort_childnode_names);
          /* populate zones in sorted order */
         base->zone = CGNS_NEW(cgns_zone, base->nzones);
+        if (base->zone == NULL) {
+            base->nzones = 0;
+            call_base_func(1)
+        }
         for (n=0; n<base->nzones; n++) {
             base->zone[n].id = childlist[n].id;
             base->zone[n].link = cgi_read_link(childlist[n].id);
             base->zone[n].in_link = 0;
-            strcpy(base->zone[n].name, childlist[n].name);
+            snprintf(base->zone[n].name, sizeof(base->zone[n].name), "%s", childlist[n].name);
         }
     }
 
@@ -507,11 +687,16 @@ int cgi_read_base(cgns_base *base)
         qsort(childlist, base->npzones, sizeof(_childnode_t), sort_childnode_names);
          /* populate particle zones in sorted order */
         base->pzone = CGNS_NEW(cgns_pzone, base->npzones);
+        if (base->pzone == NULL) {
+            base->npzones = 0;
+            call_base_func(1)
+        }
         for (n=0; n<base->npzones; n++) {
+
             base->pzone[n].id = childlist[n].id;
             base->pzone[n].link = cgi_read_link(childlist[n].id);
             base->pzone[n].in_link = 0;
-            strcpy(base->pzone[n].name, childlist[n].name);
+            snprintf(base->pzone[n].name, sizeof(base->pzone[n].name), "%s", childlist[n].name);
         }
     }
 
@@ -536,7 +721,7 @@ int cgi_read_zone(cgns_zone *zone)
     int n, ndim;
     int in_link = zone->link ? 1 : zone->in_link;
     char_33 data_type;
-    void *vdata;
+    void *vdata = NULL;
     double *id;
     cgsize_t dim_vals[12];
 
@@ -549,10 +734,14 @@ int cgi_read_zone(cgns_zone *zone)
      /* verify data read */
     if (ndim!=2) {
         cgi_error("Wrong number of dimension for a Zone_t node");
+        CGNS_FREE(vdata);
         return CG_ERROR;
     }
      /* ZoneType_t */
-    if (cgi_read_zonetype(zone->id, zone->name, &zone->type)) return CG_ERROR;
+    if (cgi_read_zonetype(zone->id, zone->name, &zone->type)) {
+        CGNS_FREE(vdata);
+        return CG_ERROR;
+    }
 
      /* Set IndexDimension of zone */
     if (zone->type==CGNS_ENUMV(Structured)) zone->index_dim=Cdim;
@@ -564,11 +753,13 @@ int cgi_read_zone(cgns_zone *zone)
     if (dim_vals[0]!=zone->index_dim || ((cg->version==1050 && dim_vals[1]!=2)
         || (cg->version>=1100 && dim_vals[1]!=3))) {
         cgi_error("Wrong number of dimension values for Zone_t %s",zone->name);
+        CGNS_FREE(vdata);
         return CG_ERROR;
     }
 
      /* allocate memory to record zone size */
     zone->nijk=CGNS_NEW(cgsize_t, zone->index_dim*3);
+    if (zone->nijk == NULL) return CG_ERROR;
 
     if (0 == strcmp(data_type, "I8")) {
         cglong_t *mesh_dim = (cglong_t *)vdata;
@@ -581,12 +772,16 @@ int cgi_read_zone(cgns_zone *zone)
             check the product actually but the component of mesh_dim. 
         */
         if (zone->type == CGNS_ENUMV(Structured)) {
-            if (cgi_check_dimensions(zone->index_dim, mesh_dim)) return 1;
+            if (cgi_check_dimensions(zone->index_dim, mesh_dim)) {
+                CGNS_FREE(vdata);
+                return 1;
+            }
         }
         else{
             for (n=0; n<zone->index_dim; ++n) {
                 if (mesh_dim[n] > CG_MAX_INT32) {
                     cgi_error("array size exceeds that for a 32-bit integer");
+                    CGNS_FREE(vdata);
                     return 1;
                 }
             }
@@ -611,6 +806,7 @@ int cgi_read_zone(cgns_zone *zone)
     else {
         cgi_error("Unsupported data type for Zone_t node %s= %s",
                zone->name, data_type);
+        CGNS_FREE(vdata);
         return CG_ERROR;
     }
     CGNS_FREE(vdata);
@@ -671,6 +867,11 @@ int cgi_read_zone(cgns_zone *zone)
     if (zone->nfamname > 0) {
         char *fam;
         zone->famname = CGNS_NEW(cgns_famname, zone->nfamname);
+        if (zone->famname == NULL) {
+            zone->nfamname = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n = 0; n < zone->nfamname; n++) {
             zone->famname[n].id = id[n];
             if (cgi_read_string(id[n], zone->famname[n].name, &fam)) return CG_ERROR;
@@ -760,6 +961,11 @@ int cgi_read_family(cgns_family *family) /* ** FAMILY TREE ** */
     if (family->nfamname > 0) {
         char *fam;
         family->famname = CGNS_NEW(cgns_famname, family->nfamname);
+        if (family->famname == NULL) {
+            family->nfamname = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n = 0; n < family->nfamname; n++) {
             family->famname[n].id = id[n];
             if (cgi_read_string(id[n], family->famname[n].name, &fam)) return CG_ERROR;
@@ -774,6 +980,11 @@ int cgi_read_family(cgns_family *family) /* ** FAMILY TREE ** */
         return CG_ERROR;
     if (family->nfambc>0) {
         family->fambc = CGNS_NEW(cgns_fambc, family->nfambc);
+        if (family->fambc == NULL) {
+            family->nfambc = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n=0; n<family->nfambc; n++) {
             family->fambc[n].id = id[n];
             family->fambc[n].link = cgi_read_link(id[n]);
@@ -798,6 +1009,11 @@ int cgi_read_family(cgns_family *family) /* ** FAMILY TREE ** */
         return CG_ERROR;
     if (family->ngeos>0) {
         family->geo = CGNS_NEW(cgns_geo, family->ngeos);
+        if (family->geo == NULL) {
+            family->ngeos = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n=0; n<family->ngeos; n++) {
             family->geo[n].id = id[n];
             family->geo[n].link = cgi_read_link(id[n]);
@@ -831,6 +1047,11 @@ int cgi_read_family(cgns_family *family) /* ** FAMILY TREE ** */
             return CG_ERROR;
         if (geo->ndescr>0) {
             geo->descr = CGNS_NEW(cgns_descr, geo->ndescr);
+            if (geo->descr == NULL) {
+                geo->ndescr = 0;
+                CGNS_FREE(id);
+                return CG_ERROR;
+            }
             for (i=0; i<geo->ndescr; i++) {
                 geo->descr[i].id = id[i];
                 geo->descr[i].link = cgi_read_link(id[i]);
@@ -859,7 +1080,7 @@ int cgi_read_family(cgns_family *family) /* ** FAMILY TREE ** */
             if (strlen(geoformat)>32) {
                 cgi_error("Geometry File Format is limited to 32 characters");
                 return CG_ERROR;
-            } else strcpy(geo->format, geoformat);
+            } else snprintf(geo->format, sizeof(geo->format), "%s", geoformat);
             CGNS_FREE(geoformat);
         } else {
             cgi_error("Incorrect definition of GeometryFormat_t");
@@ -872,6 +1093,11 @@ int cgi_read_family(cgns_family *family) /* ** FAMILY TREE ** */
             return CG_ERROR;
         if (geo->npart>0) {
             geo->part = CGNS_NEW(cgns_part, geo->npart);
+            if (geo->part == NULL) {
+                geo->npart = 0;
+                CGNS_FREE(id);
+                return CG_ERROR;
+            }
             for (i=0; i<geo->npart; i++) {
                 geo->part[i].id = id[i];
                 geo->part[i].link = cgi_read_link(id[i]);
@@ -890,6 +1116,11 @@ int cgi_read_family(cgns_family *family) /* ** FAMILY TREE ** */
         return CG_ERROR;
     if (family->ndescr>0) {
         family->descr = CGNS_NEW(cgns_descr, family->ndescr);
+        if (family->descr == NULL) {
+            family->ndescr = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n=0; n<family->ndescr; n++) {
             family->descr[n].id = id[n];
             family->descr[n].link = cgi_read_link(id[n]);
@@ -905,6 +1136,11 @@ int cgi_read_family(cgns_family *family) /* ** FAMILY TREE ** */
     if (family->nfamilies>0) {
          /* read & save families */
         family->family = CGNS_NEW(cgns_family, family->nfamilies);
+        if (family->family == NULL) {
+            family->nfamilies = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n=0; n<family->nfamilies; n++) {
             family->family[n].id = id[n];
             family->family[n].link = cgi_read_link(id[n]);
@@ -952,6 +1188,11 @@ int cgi_read_family_dataset(int in_link, double parent_id, int *ndataset,
         return CG_OK;
     }
     dataset = CGNS_NEW(cgns_dataset, (*ndataset));
+    if (dataset == NULL) {
+        *ndataset = 0;
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     *pdataset = dataset;
 
     for (n = 0; n < *ndataset; n++) {
@@ -989,6 +1230,10 @@ int cgi_read_family_dataset(int in_link, double parent_id, int *ndataset,
                         return CG_ERROR;
                     }
                     dataset[n].dirichlet=CGNS_NEW(cgns_bcdata, 1);
+                    if (dataset[n].dirichlet == NULL) {
+                        CGNS_FREE(ids);
+                        return CG_ERROR;
+                    }
                     dataset[n].dirichlet->id = ids[i];
                     dataset[n].dirichlet->link = cgi_read_link(ids[i]);
                     dataset[n].dirichlet->in_link = linked;
@@ -1000,6 +1245,11 @@ int cgi_read_family_dataset(int in_link, double parent_id, int *ndataset,
                         return CG_ERROR;
                     }
                     dataset[n].neumann=CGNS_NEW(cgns_bcdata, 1);
+                    if (dataset[n].neumann == NULL) {
+                        CGNS_FREE(ids);
+                        return CG_ERROR;
+                    }
+
                     dataset[n].neumann->id = ids[i];
                     dataset[n].neumann->link = cgi_read_link(ids[i]);
                     dataset[n].neumann->in_link = linked;
@@ -1082,6 +1332,11 @@ int cgi_read_zcoor(int in_link, double parent_id, int *nzcoor, cgns_zcoor **zcoo
     if ((*nzcoor)<=0) return CG_OK;
 
     zcoor[0] = CGNS_NEW(cgns_zcoor, (*nzcoor));
+    if (zcoor[0] == NULL) {
+        (*nzcoor) = 0;
+        CGNS_FREE(idg);
+        return CG_ERROR;
+    }
 
     for (g=0; g<(*nzcoor); g++) {
         zcoor[0][g].id = idg[g];
@@ -1107,6 +1362,13 @@ int cgi_read_zcoor(int in_link, double parent_id, int *nzcoor, cgns_zcoor **zcoo
             &id)) return CG_ERROR;
         if (zcoor[0][g].ncoords > 0) {
             zcoor[0][g].coord = CGNS_NEW(cgns_array, zcoor[0][g].ncoords);
+            if (zcoor[0][g].coord == NULL) {
+                zcoor[0][g].ncoords = 0;
+                CGNS_FREE(id);
+                CGNS_FREE(idg);
+                return CG_ERROR;
+
+            }
             for (z=0; z<zcoor[0][g].ncoords; z++) {
                 zcoor[0][g].coord[z].id = id[z];
                 zcoor[0][g].coord[z].link = cgi_read_link(id[z]);
@@ -1168,6 +1430,11 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
     }
 
     section[0] = CGNS_NEW(cgns_section, (*nsections));
+    if (section[0] == NULL) {
+        (*nsections) = 0;
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     for (n=0; n<(*nsections); n++) {
         section[0][n].id = id[n];
         section[0][n].link = cgi_read_link(id[n]);
@@ -1234,6 +1501,11 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
             &section[0][n].ndescr, &idi)) return CG_ERROR;
         if (section[0][n].ndescr>0) {
             section[0][n].descr = CGNS_NEW(cgns_descr, section[0][n].ndescr);
+            if (section[0][n].descr == NULL) {
+                section[0][n].ndescr = 0;
+                CGNS_FREE(idi);
+                return CG_ERROR;
+            }
             for (i=0; i<section[0][n].ndescr; i++) {
                 section[0][n].descr[i].id = idi[i];
                 section[0][n].descr[i].link = cgi_read_link(idi[i]);
@@ -1319,6 +1591,10 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
                     return CG_ERROR;
                 }
                 section[0][n].connect = CGNS_NEW(cgns_array, 1);
+                if (section[0][n].connect == NULL) {
+                    CGNS_FREE(idi);
+                    return CG_ERROR;
+                }
                 section[0][n].connect->id = idi[i];
                 section[0][n].connect->link = cgi_read_link(idi[i]);
                 section[0][n].connect->in_link = linked;
@@ -1370,12 +1646,23 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
                     int modified = 0;
                     if (section[0][n].el_type == CGNS_ENUMV(MIXED)) {
                         int ne;
-                        size = section[0][n].connect->dim_vals[0];
-                        elem_data = CGNS_NEW(cgsize_t, size);
+                        cgsize_t total = section[0][n].connect->dim_vals[0];
+                        if (cgi_check_node_data_size(section[0][n].connect->id,
+                                CG_SIZE_DATATYPE, total)) return CG_ERROR;
+                        elem_data = CGNS_NEW(cgsize_t, total);
+                        if (elem_data == NULL) return CG_ERROR;
                         if (cgi_read_int_data(section[0][n].connect->id,
                                 section[0][n].connect->data_type,
-                                size, elem_data)) return CG_ERROR;
+                                total, elem_data)) {
+                            CGNS_FREE(elem_data);
+                            return CG_ERROR;
+                        }
                         for (size = 0, ne = 0; ne < nelements; ne++) {
+                            if (size >= total) {
+                                cgi_error("Error exit: MIXED element connectivity too short");
+                                CGNS_FREE(elem_data);
+                                return CG_ERROR;
+                            }
                             el_type = (CGNS_ENUMT(ElementType_t))elem_data[size];
                             if (cg->version < 3000) {
                                 if (el_type > CGNS_ENUMV(MIXED)) {
@@ -1401,6 +1688,7 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
                                 cg_npe (el_type, &npe);
                             if (npe <= 0) {
                                 cgi_error("Error exit: invalid element type in MIXED elements");
+                                CGNS_FREE(elem_data);
                                 return CG_ERROR;
                             }
                             size += (npe + 1);
@@ -1465,17 +1753,38 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
                         cgsize_t *connect_new = 0;
                         cgsize_t ne;
 
-                        size = section[0][n].connect->dim_vals[0];
-                        elem_data = CGNS_NEW(cgsize_t, size);
+                        cgsize_t total = section[0][n].connect->dim_vals[0];
+                        /* each element stores at least its count */
+                        if (nelements < 0 || nelements > total) {
+                            cgi_error("Error exit:  Element connectivity incorrectly defined");
+                            return CG_ERROR;
+                        }
+                        if (cgi_check_node_data_size(section[0][n].connect->id,
+                                CG_SIZE_DATATYPE, total)) return CG_ERROR;
+                        elem_data = CGNS_NEW(cgsize_t, total);
+                        if (elem_data == NULL) return CG_ERROR;
                         if (cgi_read_int_data(section[0][n].connect->id,
                                 section[0][n].connect->data_type,
-                                size, elem_data)) return CG_ERROR;
+                                total, elem_data)) {
+                            CGNS_FREE(elem_data);
+                            return CG_ERROR;
+                        }
                         size_offset = nelements +1;
                         connect_offset = CGNS_NEW(cgsize_t, size_offset);
+                        if (connect_offset == NULL) {
+                            CGNS_FREE(elem_data);
+                            return CG_ERROR;
+                        }
                         connect_offset[0] = 0;
                         for (size = 0, size_connect = 0, ne = 0; ne < nelements; ne++) {
                             int idx = 0;
                             npe = (int) elem_data[size++];
+                            if (npe < 0 || npe > total - size) {
+                                cgi_error("Error exit:  Element connectivity incorrectly defined");
+                                CGNS_FREE(elem_data);
+                                CGNS_FREE(connect_offset);
+                                return CG_ERROR;
+                            }
                             connect_offset[ne + 1] = connect_offset[ne] + npe;
                             for (idx = 0; idx < npe; idx++) {
                                 elem_data[size_connect] = elem_data[size];
@@ -1488,6 +1797,11 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
                             section[0][n].connect_offset = 0;
                         }
                         section[0][n].connect_offset = CGNS_NEW(cgns_array, 1);
+                        if (section[0][n].connect_offset == NULL) {
+                            CGNS_FREE(elem_data);
+                            CGNS_FREE(connect_offset);
+                            return CG_ERROR;
+                        }
                         memset(section[0][n].connect_offset, 0, sizeof(cgns_array));
                         strcpy(section[0][n].connect_offset->data_type, CG_SIZE_DATATYPE);
                         strcpy(section[0][n].connect_offset->name, "ElementStartOffset");
@@ -1517,6 +1831,10 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
                             connect_offset = 0;
                         } else {
                             connect_new = CGNS_NEW(cgsize_t, size_connect);
+                            if (connect_new == NULL) {
+                                CGNS_FREE(elem_data);
+                                return CG_ERROR;
+                            }
                             memcpy(connect_new, elem_data, size_connect*sizeof(cgsize_t));
                             strcpy(section[0][n].connect->data_type, CG_SIZE_DATATYPE);
                             section[0][n].connect->dim_vals[0] = size_connect;
@@ -1529,16 +1847,42 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
                         cgsize_t size_offset;
                         cgsize_t *elem_offset = 0;
                         int ne;
-                        size = section[0][n].connect->dim_vals[0];
-                        elem_data = CGNS_NEW(cgsize_t, size);
+                        cgsize_t total = section[0][n].connect->dim_vals[0];
+                        /* each element stores at least its type */
+                        if (nelements < 0 || nelements > total) {
+                            cgi_error("Error exit:  Element connectivity incorrectly defined");
+                            return CG_ERROR;
+                        }
+                        if (cgi_check_node_data_size(section[0][n].connect->id,
+                                CG_SIZE_DATATYPE, total)) return CG_ERROR;
+                        elem_data = CGNS_NEW(cgsize_t, total);
+                        if (elem_data == NULL) return CG_ERROR;
                         if (cgi_read_int_data(section[0][n].connect->id,
                                 section[0][n].connect->data_type,
-                                size, elem_data)) return CG_ERROR;
+                                total, elem_data)) {
+                            CGNS_FREE(elem_data);
+                            return CG_ERROR;
+                        }
                         size_offset = nelements +1;
                         elem_offset = CGNS_NEW(cgsize_t, size_offset);
+                        if (elem_offset == NULL) {
+                            CGNS_FREE(elem_data);
+                            return CG_ERROR;
+                        }
                         elem_offset[0] = 0;
                         for (size = 0, ne = 0; ne < nelements; ne++) {
-                            cg_npe(elem_data[size], &npe);
+                            if (size < total &&
+                                elem_data[size] > CGNS_ENUMV(NGON_n))
+                                npe = (int)(elem_data[size] - CGNS_ENUMV(NGON_n));
+                            else if (size < total)
+                                cg_npe((CGNS_ENUMT(ElementType_t))elem_data[size], &npe);
+                            if (size >= total || npe < 0 || npe >= total - size) {
+
+                                cgi_error("Error exit:  Element connectivity incorrectly defined");
+                                CGNS_FREE(elem_data);
+                                CGNS_FREE(elem_offset);
+                                return CG_ERROR;
+                            }
                             elem_offset[ne + 1] = elem_offset[ne] + (npe + 1);
                             size += (npe + 1);
                         }
@@ -1550,12 +1894,17 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
                             section[0][n].connect_offset = 0;
                         }
                         section[0][n].connect_offset = CGNS_NEW(cgns_array, 1);
+                        if (section[0][n].connect_offset == NULL) {
+                            CGNS_FREE(elem_offset);
+                            return CG_ERROR;
+                        }
                         memset(section[0][n].connect_offset, 0, sizeof(cgns_array));
                         strcpy(section[0][n].connect_offset->data_type, CG_SIZE_DATATYPE);
                         strcpy(section[0][n].connect_offset->name, "ElementStartOffset");
                         section[0][n].connect_offset->data_dim = 1;
                         section[0][n].connect_offset->dim_vals[0] = size_offset;
                         section[0][n].connect_offset->data = (void *)elem_offset;
+
                         if (cg->mode == CG_MODE_MODIFY && !linked) {
                             cgi_write_array(section[0][n].id, section[0][n].connect_offset);
                             section[0][n].connect_offset->data = 0;
@@ -1571,6 +1920,10 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
                     return CG_ERROR;
                 }
                 section[0][n].connect_offset = CGNS_NEW(cgns_array, 1);
+                if (section[0][n].connect_offset == NULL) {
+                    CGNS_FREE(idi);
+                    return CG_ERROR;
+                }
                 section[0][n].connect_offset->id = idi[i];
                 section[0][n].connect_offset->link = cgi_read_link(idi[i]);
                 section[0][n].connect_offset->in_link = linked;
@@ -1589,6 +1942,10 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
                     return CG_ERROR;
                 }
                 section[0][n].parelem = CGNS_NEW(cgns_array, 1);
+                if (section[0][n].parelem == NULL) {
+                    CGNS_FREE(idi);
+                    return CG_ERROR;
+                }
                 section[0][n].parelem->id = idi[i];
                 section[0][n].parelem->link = cgi_read_link(idi[i]);
                 section[0][n].parelem->in_link = linked;
@@ -1622,6 +1979,10 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
                     return CG_ERROR;
                 }
                 section[0][n].parelem = CGNS_NEW(cgns_array, 1);
+                if (section[0][n].parelem == NULL) {
+                    CGNS_FREE(idi);
+                    return CG_ERROR;
+                }
                 section[0][n].parelem->id = idi[i];
                 section[0][n].parelem->link = cgi_read_link(idi[i]);
                 section[0][n].parelem->in_link = linked;
@@ -1654,6 +2015,10 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
                     return CG_ERROR;
                 }
                 section[0][n].parface = CGNS_NEW(cgns_array, 1);
+                if (section[0][n].parface == NULL) {
+                    CGNS_FREE(idi);
+                    return CG_ERROR;
+                }
                 section[0][n].parface->id = idi[i];
                 section[0][n].parface->link = cgi_read_link(idi[i]);
                 section[0][n].parface->in_link = linked;
@@ -1704,6 +2069,11 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
 	    void *pardata;
 	    pdata_cnt = section[0][n].parelem->dim_vals[0];
 	    strcpy(data_type, section[0][n].parelem->data_type);
+	    /* the node holds pdata_cnt x 4 values, checked above */
+	    if (pdata_cnt > CG_MAX_INT32 ||
+	        cgi_check_node_data_size(section[0][n].parelem->id, data_type,
+	                                 pdata_cnt * 4))
+	        return CG_ERROR;
 	    if (0 == strcmp(data_type, "I8")) {
 	        pardata = malloc((size_t)(pdata_cnt * 4 * sizeof(cglong_t)));
 		vdata = (void *)(((cglong_t *)pardata) + (pdata_cnt * 2));
@@ -1717,10 +2087,13 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
 	    }
 	    if (cgio_read_all_data_type(cg->cgio, section[0][n].parelem->id, data_type, pardata)) {
                 cg_io_error("cgio_read_all_data_type");
+		free(pardata);
 		return CG_ERROR;
 	    }
-	    if (cgi_delete_node(section[0][n].id, section[0][n].parelem->id))
+	    if (cgi_delete_node(section[0][n].id, section[0][n].parelem->id)) {
+		free(pardata);
 		return CG_ERROR;
+	    }
 
 	    memset(section[0][n].parelem, 0, sizeof(cgns_array));
             strcpy(section[0][n].parelem->data_type, data_type);
@@ -1728,24 +2101,40 @@ int cgi_read_section(int in_link, double parent_id, int *nsections,
             section[0][n].parelem->data_dim =2;
             section[0][n].parelem->dim_vals[0]=pdata_cnt;
             section[0][n].parelem->dim_vals[1]=2;
-            if (cgi_write_array(section[0][n].id, section[0][n].parelem)) return CG_ERROR;
+            if (cgi_write_array(section[0][n].id, section[0][n].parelem)) {
+                free(pardata);
+                return CG_ERROR;
+            }
             if (cgio_write_all_data(cg->cgio, section[0][n].parelem->id, pardata)) {
                 cg_io_error("cgio_write_all_data");
+		free(pardata);
 		return CG_ERROR;
 	    }
 
+
             section[0][n].parface = CGNS_NEW(cgns_array, 1);
+            if (section[0][n].parface == NULL) {
+                free(pardata);
+                return CG_ERROR;
+            }
             strcpy(section[0][n].parface->data_type, data_type);
+
             strcpy(section[0][n].parface->name, "ParentElementsPosition");
             section[0][n].parface->data_dim =2;
             section[0][n].parface->dim_vals[0]=pdata_cnt;
             section[0][n].parface->dim_vals[1]=2;
-            if (cgi_write_array(section[0][n].id, section[0][n].parface)) return CG_ERROR;
+            if (cgi_write_array(section[0][n].id, section[0][n].parface)) {
+                free(pardata);
+                return CG_ERROR;
+            }
             if (cgio_write_all_data(cg->cgio, section[0][n].parface->id, vdata)) {
                 cg_io_error("cgio_write_all_data");
+		free(pardata);
 		return CG_ERROR;
 	    }
+	    free(pardata);
 	}
+
 
     }   /* loop through element sections */
     CGNS_FREE(id);
@@ -1767,6 +2156,11 @@ int cgi_read_sol(int in_link, double parent_id, int *nsols, cgns_sol **sol)
     }
 
     sol[0] = CGNS_NEW(cgns_sol, (*nsols));
+    if (sol[0] == NULL) {
+        (*nsols) = 0;
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     for (s=0; s<(*nsols); s++) {
         sol[0][s].id = id[s];
         sol[0][s].link = cgi_read_link(id[s]);
@@ -1807,6 +2201,12 @@ int cgi_read_sol(int in_link, double parent_id, int *nsols, cgns_sol **sol)
             &idf)) return CG_ERROR;
         if (sol[0][s].nfields > 0) {
             sol[0][s].field = CGNS_NEW(cgns_array, sol[0][s].nfields);
+            if (sol[0][s].field == NULL) {
+                sol[0][s].nfields = 0;
+                CGNS_FREE(idf);
+                CGNS_FREE(id);
+                return CG_ERROR;
+            }
             for (z=0; z<sol[0][s].nfields; z++) {
                 sol[0][s].field[z].id = idf[z];
                 sol[0][s].field[z].link = cgi_read_link(idf[z]);
@@ -1876,6 +2276,12 @@ int cgi_read_zconn(int in_link, double parent_id, int *nzconn, cgns_zconn **zcon
         return CG_OK;
     }
     zc = CGNS_NEW(cgns_zconn, *nzconn);
+    if (zc == NULL) {
+        *nzconn = 0;
+        CGNS_FREE(ids);
+        return CG_ERROR;
+    }
+
     *zconn = zc;
 
     for (i = 0; i < *nzconn; i++) {
@@ -1895,6 +2301,11 @@ int cgi_read_zconn(int in_link, double parent_id, int *nzconn, cgns_zconn **zcon
             return CG_ERROR;
         if (zc[i].nholes > 0) {
             zc[i].hole = CGNS_NEW(cgns_hole,zc[i].nholes);
+            if (zc[i].hole == NULL) {
+                zc[i].nholes = 0;
+                CGNS_FREE(id);
+                return CG_ERROR;
+            }
             for (n=0; n<zc[i].nholes; n++) {
                 zc[i].hole[n].id = id[n];
                 zc[i].hole[n].link = cgi_read_link(id[n]);
@@ -1909,6 +2320,11 @@ int cgi_read_zconn(int in_link, double parent_id, int *nzconn, cgns_zconn **zcon
             &zc[i].nconns, &id)) return CG_ERROR;
         if (zc[i].nconns > 0) {
             zc[i].conn = CGNS_NEW(cgns_conn,zc[i].nconns);
+            if (zc[i].conn == NULL) {
+                zc[i].nconns = 0;
+                CGNS_FREE(id);
+                return CG_ERROR;
+            }
             for (n=0; n<zc[i].nconns; n++) {
                 zc[i].conn[n].id = id[n];
                 zc[i].conn[n].link = cgi_read_link(id[n]);
@@ -1923,6 +2339,11 @@ int cgi_read_zconn(int in_link, double parent_id, int *nzconn, cgns_zconn **zcon
             &zc[i].n1to1, &id)) return CG_ERROR;
         if (zc[i].n1to1 >0) {
             zc[i].one21 = CGNS_NEW(cgns_1to1, zc[i].n1to1);
+            if (zc[i].one21 == NULL) {
+                zc[i].n1to1 = 0;
+                CGNS_FREE(id);
+                return CG_ERROR;
+            }
             for (n=0; n<zc[i].n1to1; n++) {
                 zc[i].one21[n].id = id[n];
                 zc[i].one21[n].link = cgi_read_link(id[n]);
@@ -1937,6 +2358,11 @@ int cgi_read_zconn(int in_link, double parent_id, int *nzconn, cgns_zconn **zcon
             &zc[i].ndescr, &id)) return CG_ERROR;
         if (zc[i].ndescr>0) {
             zc[i].descr = CGNS_NEW(cgns_descr, zc[i].ndescr);
+            if (zc[i].descr == NULL) {
+                zc[i].ndescr = 0;
+                CGNS_FREE(id);
+                return CG_ERROR;
+            }
             for (n=0; n<zc[i].ndescr; n++) {
                 zc[i].descr[n].id = id[n];
                 zc[i].descr[n].link = cgi_read_link(id[n]);
@@ -2046,6 +2472,7 @@ int cgi_read_1to1(cgns_1to1 *one21)
 
     if (nIA_t==0) {
         one21->transform = CGNS_NEW(int, Idim);
+        if (one21->transform == NULL) return CG_ERROR;
      /* set default transformation matrix to 1,2,3 */
         for (i=0; i<Idim; i++) one21->transform[i]=i+1;
 
@@ -2089,6 +2516,11 @@ int cgi_read_1to1(cgns_1to1 *one21)
         return CG_ERROR;
     if (one21->ndescr>0) {
         one21->descr = CGNS_NEW(cgns_descr, one21->ndescr);
+        if (one21->descr == NULL) {
+            one21->ndescr = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n=0; n<one21->ndescr; n++) {
             one21->descr[n].id = id[n];
             one21->descr[n].link = cgi_read_link(id[n]);
@@ -2300,6 +2732,10 @@ int cgi_read_conn(cgns_conn *conn)
             if (strcmp(name, "InterpolantsDonor")) continue;
             if (conn->interpolants==0) {
                 conn->interpolants = CGNS_NEW(cgns_array, 1);
+                if (conn->interpolants == NULL) {
+                    CGNS_FREE(id);
+                    return CG_ERROR;
+                }
                 conn->interpolants->id = id[0];
                 conn->interpolants->link = cgi_read_link(id[0]);
                 conn->interpolants->in_link = linked;
@@ -2357,6 +2793,11 @@ int cgi_read_conn(cgns_conn *conn)
     if (cgi_get_nodes(conn->id, "Descriptor_t", &conn->ndescr, &id)) return CG_ERROR;
     if (conn->ndescr>0) {
         conn->descr = CGNS_NEW(cgns_descr, conn->ndescr);
+        if (conn->descr == NULL) {
+            conn->ndescr = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (i=0; i<conn->ndescr; i++) {
             conn->descr[i].id = id[i];
             conn->descr[i].link = cgi_read_link(id[i]);
@@ -2395,6 +2836,10 @@ int cgi_read_cprop(int in_link, double parent_id, cgns_cprop **cprop)
         return CG_ERROR;
     }
     cprop[0] = CGNS_NEW(cgns_cprop, 1);
+    if (cprop[0] == NULL) {
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     cprop[0]->id = id[0];
     cprop[0]->link = cgi_read_link(id[0]);
     cprop[0]->in_link = in_link;
@@ -2407,6 +2852,11 @@ int cgi_read_cprop(int in_link, double parent_id, cgns_cprop **cprop)
     if (nchild>0) {
         cprop[0]->ndescr = nchild;
         cprop[0]->descr = CGNS_NEW(cgns_descr, nchild);
+        if (cprop[0]->descr == NULL) {
+            cprop[0]->ndescr = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n=0; n<nchild; n++) {
             cprop[0]->descr[n].id = id[n];
             cprop[0]->descr[n].link = cgi_read_link(id[n]);
@@ -2432,6 +2882,10 @@ int cgi_read_cprop(int in_link, double parent_id, cgns_cprop **cprop)
         return CG_ERROR;
     } else {
         cprop[0]->caverage = CGNS_NEW(cgns_caverage, 1);
+        if (cprop[0]->caverage == NULL) {
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         cprop[0]->caverage->id = id[0];
         cprop[0]->caverage->link = cgi_read_link(id[0]);
         cprop[0]->caverage->in_link = linked;
@@ -2445,6 +2899,11 @@ int cgi_read_cprop(int in_link, double parent_id, cgns_cprop **cprop)
         if (nchild>0) {
             cprop[0]->caverage->ndescr = nchild;
             cprop[0]->caverage->descr = CGNS_NEW(cgns_descr, nchild);
+            if (cprop[0]->caverage->descr == NULL) {
+                cprop[0]->caverage->ndescr = 0;
+                CGNS_FREE(id);
+                return CG_ERROR;
+            }
             for (n=0; n<nchild; n++) {
                 cprop[0]->caverage->descr[n].id = id[n];
                 cprop[0]->caverage->descr[n].link = cgi_read_link(id[n]);
@@ -2489,6 +2948,10 @@ int cgi_read_cprop(int in_link, double parent_id, cgns_cprop **cprop)
         return CG_ERROR;
     } else {
         cprop[0]->cperio = CGNS_NEW(cgns_cperio, 1);
+        if (cprop[0]->cperio == NULL) {
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         cprop[0]->cperio->id = id[0];
         cprop[0]->cperio->link = cgi_read_link(id[0]);
         cprop[0]->cperio->in_link = linked;
@@ -2519,6 +2982,11 @@ int cgi_read_cprop(int in_link, double parent_id, cgns_cprop **cprop)
         }
         cprop[0]->cperio->narrays = nchild;
         cprop[0]->cperio->array = CGNS_NEW(cgns_array, cprop[0]->cperio->narrays);
+        if (cprop[0]->cperio->array == NULL) {
+            cprop[0]->cperio->narrays = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
 
         for (n=0; n<(cprop[0]->cperio->narrays); n++) {
             cgns_array *array;
@@ -2580,6 +3048,11 @@ int cgi_read_hole(cgns_hole *hole)
     if (nIA_t==0 && nIR_t>0) {
         hole->nptsets = nIR_t;
         hole->ptset = CGNS_NEW(cgns_ptset, nIR_t);
+        if (hole->ptset == NULL) {
+            hole->nptsets = 0;
+            CGNS_FREE(IR_id);
+            return CG_ERROR;
+        }
         for (set=0; set<nIR_t; set++) {
             hole->ptset[set].id = IR_id[set];
             hole->ptset[set].link = cgi_read_link(IR_id[set]);
@@ -2593,6 +3066,11 @@ int cgi_read_hole(cgns_hole *hole)
     } else if (nIA_t==1 && nIR_t==0) {
         hole->nptsets = 1;
         hole->ptset = CGNS_NEW(cgns_ptset, 1);
+        if (hole->ptset == NULL) {
+            hole->nptsets = 0;
+            CGNS_FREE(IA_id);
+            return CG_ERROR;
+        }
         hole->ptset[0].id = IA_id[0];
         hole->ptset[0].link = cgi_read_link(IA_id[0]);
         hole->ptset[0].in_link = linked;
@@ -2604,7 +3082,12 @@ int cgi_read_hole(cgns_hole *hole)
     } else if (nIA_t==0 && nIR_t==0) {
         hole->nptsets = 1;
         hole->ptset = CGNS_NEW(cgns_ptset, 1);
+        if (hole->ptset == NULL) {
+            hole->nptsets = 0;
+            return CG_ERROR;
+        }
         hole->ptset[0].npts = 0;
+
         hole->ptset[0].type = CGNS_ENUMV( PointList ); /* initialize */
         strcpy(hole->ptset[0].data_type, "I4");
         hole->ptset[0].id = 0;
@@ -2621,6 +3104,11 @@ int cgi_read_hole(cgns_hole *hole)
     if (cgi_get_nodes(hole->id, "Descriptor_t", &hole->ndescr, &id)) return CG_ERROR;
     if (hole->ndescr>0) {
         hole->descr = CGNS_NEW(cgns_descr, hole->ndescr);
+        if (hole->descr == NULL) {
+            hole->ndescr = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n=0; n<hole->ndescr; n++) {
             hole->descr[n].id = id[n];
             hole->descr[n].link = cgi_read_link(id[n]);
@@ -2649,6 +3137,10 @@ int cgi_read_zboco(int in_link, double parent_id, cgns_zboco **zboco)
         return CG_OK;
     }
     zboco[0] = CGNS_NEW(cgns_zboco, 1);
+    if (zboco[0] == NULL) {
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     zboco[0]->id = id[0];
     zboco[0]->link = cgi_read_link(id[0]);
     zboco[0]->in_link = in_link;
@@ -2665,11 +3157,19 @@ int cgi_read_zboco(int in_link, double parent_id, cgns_zboco **zboco)
     if (cgi_get_nodes(zboco[0]->id, "BC_t", &zboco[0]->nbocos, &id)) return CG_ERROR;
     if (zboco[0]->nbocos > 0) {
         zboco[0]->boco = CGNS_NEW(cgns_boco,zboco[0]->nbocos);
+        if (zboco[0]->boco == NULL) {
+            zboco[0]->nbocos = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n=0; n<zboco[0]->nbocos; n++) {
             zboco[0]->boco[n].id = id[n];
             zboco[0]->boco[n].link = cgi_read_link(id[n]);
             zboco[0]->boco[n].in_link = linked;
-            if (cgi_read_boco(&zboco[0]->boco[n])) return CG_ERROR;
+            if (cgi_read_boco(&zboco[0]->boco[n])) {
+                CGNS_FREE(id);
+                return CG_ERROR;
+            }
         }               /* loop through BC_t nodes      */
         CGNS_FREE(id);
     }
@@ -2767,6 +3267,11 @@ int cgi_read_boco(cgns_boco *boco)
     if (boco->nfamname > 0) {
         char *fam;
         boco->famname = CGNS_NEW(cgns_famname, boco->nfamname);
+        if (boco->famname == NULL) {
+            boco->nfamname = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n = 0; n < boco->nfamname; n++) {
             boco->famname[n].id = id[n];
             if (cgi_read_string(id[n], boco->famname[n].name, &fam)) return CG_ERROR;
@@ -2788,6 +3293,7 @@ int cgi_read_boco(cgns_boco *boco)
         if (strcmp(name, "InwardNormalList")) continue;
 
         boco->normal = CGNS_NEW(cgns_array, 1);
+        if (boco->normal == NULL) return CG_ERROR;
         boco->normal->id = IA_id[n];
         boco->normal->link = cgi_read_link(IA_id[n]);
         boco->normal->in_link = linked;
@@ -2935,6 +3441,10 @@ int cgi_read_bprop(int in_link, double parent_id, cgns_bprop **bprop)
         return CG_ERROR;
     }
     bprop[0] = CGNS_NEW(cgns_bprop, 1);
+    if (bprop[0] == NULL) {
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     bprop[0]->id = id[0];
     bprop[0]->link = cgi_read_link(id[0]);
     bprop[0]->in_link = in_link;
@@ -2947,6 +3457,11 @@ int cgi_read_bprop(int in_link, double parent_id, cgns_bprop **bprop)
     if (nchild>0) {
         bprop[0]->ndescr = nchild;
         bprop[0]->descr = CGNS_NEW(cgns_descr, nchild);
+        if (bprop[0]->descr == NULL) {
+            bprop[0]->ndescr = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n=0; n<nchild; n++) {
             bprop[0]->descr[n].id = id[n];
             bprop[0]->descr[n].link = cgi_read_link(id[n]);
@@ -2971,6 +3486,10 @@ int cgi_read_bprop(int in_link, double parent_id, cgns_bprop **bprop)
         return CG_ERROR;
     } else {
         bprop[0]->bcwall = CGNS_NEW(cgns_bcwall, 1);
+        if (bprop[0]->bcwall == NULL) {
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         bprop[0]->bcwall->id = id[0];
         bprop[0]->bcwall->link = cgi_read_link(id[0]);
         bprop[0]->bcwall->in_link = linked;
@@ -2984,6 +3503,11 @@ int cgi_read_bprop(int in_link, double parent_id, cgns_bprop **bprop)
         if (nchild>0) {
             bprop[0]->bcwall->ndescr = nchild;
             bprop[0]->bcwall->descr = CGNS_NEW(cgns_descr, nchild);
+            if (bprop[0]->bcwall->descr == NULL) {
+                bprop[0]->bcwall->ndescr = 0;
+                CGNS_FREE(id);
+                return CG_ERROR;
+            }
             for (n=0; n<nchild; n++) {
                 bprop[0]->bcwall->descr[n].id = id[n];
                 bprop[0]->bcwall->descr[n].link = cgi_read_link(id[n]);
@@ -3027,6 +3551,10 @@ int cgi_read_bprop(int in_link, double parent_id, cgns_bprop **bprop)
         return CG_ERROR;
     } else {
         bprop[0]->bcarea = CGNS_NEW(cgns_bcarea, 1);
+        if (bprop[0]->bcarea == NULL) {
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         bprop[0]->bcarea->id = id[0];
         bprop[0]->bcarea->link = cgi_read_link(id[0]);
         bprop[0]->bcarea->in_link = linked;
@@ -3040,6 +3568,11 @@ int cgi_read_bprop(int in_link, double parent_id, cgns_bprop **bprop)
         if (nchild>0) {
             bprop[0]->bcarea->ndescr = nchild;
             bprop[0]->bcarea->descr = CGNS_NEW(cgns_descr, nchild);
+            if (bprop[0]->bcarea->descr == NULL) {
+                bprop[0]->bcarea->ndescr = 0;
+                CGNS_FREE(id);
+                return CG_ERROR;
+            }
             for (n=0; n<nchild; n++) {
                 bprop[0]->bcarea->descr[n].id = id[n];
                 bprop[0]->bcarea->descr[n].link = cgi_read_link(id[n]);
@@ -3085,6 +3618,11 @@ int cgi_read_bprop(int in_link, double parent_id, cgns_bprop **bprop)
         }
         bprop[0]->bcarea->narrays = nchild;
         bprop[0]->bcarea->array = CGNS_NEW(cgns_array, bprop[0]->bcarea->narrays);
+        if (bprop[0]->bcarea->array == NULL) {
+            bprop[0]->bcarea->narrays = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
 
         for (n=0; n<(bprop[0]->bcarea->narrays); n++) {
             cgns_array *array;
@@ -3132,6 +3670,11 @@ int cgi_read_dataset(int in_link, double parent_id, int *ndataset,
         return CG_OK;
     }
     dataset[0]=CGNS_NEW(cgns_dataset, (*ndataset));
+    if (dataset[0] == NULL) {
+        (*ndataset) = 0;
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     for (n=0; n<*ndataset; n++) {
         dataset[0][n].id = id[n];
         dataset[0][n].link = cgi_read_link(id[n]);
@@ -3167,6 +3710,7 @@ int cgi_read_dataset(int in_link, double parent_id, int *ndataset,
                         return CG_ERROR;
                     }
                     dataset[0][n].dirichlet=CGNS_NEW(cgns_bcdata, 1);
+                    if (dataset[0][n].dirichlet == NULL) return CG_ERROR;
                     dataset[0][n].dirichlet->id = ids[i];
                     dataset[0][n].dirichlet->link = cgi_read_link(ids[i]);
                     dataset[0][n].dirichlet->in_link = linked;
@@ -3178,6 +3722,7 @@ int cgi_read_dataset(int in_link, double parent_id, int *ndataset,
                         return CG_ERROR;
                     }
                     dataset[0][n].neumann=CGNS_NEW(cgns_bcdata, 1);
+                    if (dataset[0][n].neumann == NULL) return CG_ERROR;
                     dataset[0][n].neumann->id = ids[i];
                     dataset[0][n].neumann->link = cgi_read_link(ids[i]);
                     dataset[0][n].neumann->in_link = linked;
@@ -3225,6 +3770,7 @@ int cgi_read_dataset(int in_link, double parent_id, int *ndataset,
                 return CG_ERROR;
             }
             dataset[0][n].ptset = CGNS_NEW(cgns_ptset, 1);
+            if (dataset[0][n].ptset == NULL) return CG_ERROR;
             if (strcmp(name,"ElementRange")==0)
               dataset[0][n].ptset->type = CGNS_ENUMV(ElementRange);
             else
@@ -3251,6 +3797,7 @@ int cgi_read_dataset(int in_link, double parent_id, int *ndataset,
                 return CG_ERROR;
             }
             dataset[0][n].ptset = CGNS_NEW(cgns_ptset, 1);
+            if (dataset[0][n].ptset == NULL) return CG_ERROR;
             if (strcmp(name,"ElementList")==0)
               dataset[0][n].ptset->type = CGNS_ENUMV( ElementList );
             else
@@ -3280,6 +3827,11 @@ int cgi_read_bcdata(cgns_bcdata *bcdata)
         return CG_ERROR;
     if (bcdata->narrays>0) {
         bcdata->array = CGNS_NEW(cgns_array, bcdata->narrays);
+        if (bcdata->array == NULL) {
+            bcdata->narrays = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
 
         for (n=0; n<bcdata->narrays; n++) {
             bcdata->array[n].id = id[n];
@@ -3308,21 +3860,37 @@ int cgi_read_one_ptset(int linked, double parent_id, cgns_ptset **pptset)
     char_33 name;
     cgns_ptset *ptset = NULL;
 
+    /* Every early exit below goes through error_free rather than returning
+     * directly, so I_id (from whichever of the two cgi_get_nodes calls is
+     * currently open) and ptset (if one was already parsed, from either
+     * loop) are both released exactly once.  Before this, six of the eight
+     * error paths here leaked I_id, and the "IndexRange_t" cgi_get_nodes
+     * failure additionally leaked a ptset already parsed from the
+     * IndexArray_t loop -- pre-existing, but only ever reachable when
+     * cgi_read_ptset() itself fails, which nothing exercised until the
+     * PointRange npts-shape validation added in cgi_read_ptset() this
+     * session (confirmed under ASan: LeakSanitizer flagged exactly this
+     * call chain once that validation started actually rejecting a
+     * malformed file here). nI_t is reliably 0 whenever the I_id it guards
+     * is not valid, including on a cgi_get_nodes failure (it sets *nnodes=0
+     * unconditionally before anything else can fail), so "if (nI_t)" is a
+     * safe guard at error_free even though nI_t is reused across both
+     * loops. */
     if (cgi_get_nodes(parent_id, "IndexArray_t", &nI_t, &I_id))
         return CG_ERROR;
     for (i = 0; i < nI_t; i++) {
         if (cgio_get_name(cg->cgio, I_id[i], name)) {
             cg_io_error("cgio_get_name for PointList");
-            return CG_ERROR;
+            goto error_free;
         }
         if (strcmp(name, "PointList") && strcmp(name, "ElementList"))
             continue;
         if (ptset != NULL) {
             cgi_error("Multiple definitions of PointList/PointRange");
-            CGNS_FREE(ptset);
-            return CG_ERROR;
+            goto error_free;
         }
         ptset = CGNS_NEW(cgns_ptset, 1);
+        if (ptset == NULL) goto error_free;
         if (0 == strcmp(name, "ElementList"))
             ptset->type = CGNS_ENUMV(ElementList);
         else
@@ -3330,44 +3898,48 @@ int cgi_read_one_ptset(int linked, double parent_id, cgns_ptset **pptset)
         ptset->id=I_id[i];
         ptset->link=cgi_read_link(I_id[i]);
         ptset->in_link=linked;
-        if (cgi_read_ptset(I_id[i], ptset)){
-            CGNS_FREE(ptset);
-            return CG_ERROR;
-        }
+        if (cgi_read_ptset(I_id[i], ptset))
+            goto error_free;
     }
     if (nI_t) CGNS_FREE(I_id);
 
+    /* nI_t is 0 here if cgi_get_nodes fails, so error_free does not
+       free I_id twice */
     if (cgi_get_nodes(parent_id, "IndexRange_t", &nI_t, &I_id))
-        return CG_ERROR;
+        goto error_free;
     for (i = 0; i < nI_t; i++) {
         if (cgio_get_name(cg->cgio, I_id[i], name)) {
             cg_io_error("cgio_get_name for PointRange");
-            return CG_ERROR;
+            goto error_free;
         }
         if (strcmp(name, "PointRange") && strcmp(name, "ElementRange"))
             continue;
         if (ptset != NULL) {
             cgi_error("Multiple definitions of PointList/PointRange");
-            CGNS_FREE(ptset);
-            return CG_ERROR;
+            goto error_free;
         }
         ptset = CGNS_NEW(cgns_ptset, 1);
+        if (ptset == NULL) goto error_free;
         if (0 == strcmp(name, "ElementRange"))
+
             ptset->type = CGNS_ENUMV(ElementRange);
         else
             ptset->type = CGNS_ENUMV(PointRange);
         ptset->id=I_id[i];
         ptset->link=cgi_read_link(I_id[i]);
         ptset->in_link=linked;
-        if (cgi_read_ptset(I_id[i], ptset)){
-            CGNS_FREE(ptset);
-            return CG_ERROR;
-        }
+        if (cgi_read_ptset(I_id[i], ptset))
+            goto error_free;
     }
     if (nI_t) CGNS_FREE(I_id);
 
     *pptset = ptset;
     return CG_OK;
+
+error_free:
+    if (nI_t) CGNS_FREE(I_id);
+    CGNS_FREE(ptset);
+    return CG_ERROR;
 }
 
 int cgi_read_ptset(double parent_id, cgns_ptset *ptset)
@@ -3432,27 +4004,36 @@ int cgi_read_ptset(double parent_id, cgns_ptset *ptset)
     }
     else {
      /* read points to calculate size_of_patch */
+        /* A range holds two corners of rdim values each. Use the node's
+           own rdim rather than Idim, which can be stale outside a zone,
+           and check the shape before reading the second corner. */
         int i;
-        cgsize_t size=1;
-        for (i=0; i<ndim; i++) size*=dim_vals[i];
-        if (size<=0) {
-            cgi_error("Error reading node %s",ptset->name);
+        cgsize_t rdim = dim_vals[0];
+        if (dim_vals[1] != 2 || rdim > CGIO_MAX_DIMENSIONS) {
+            cgi_error("Invalid definition of point set '%s' (type=%s): "
+                      "expected shape [%" PRIdCGSIZE ", 2], got [%"
+                      PRIdCGSIZE ", %" PRIdCGSIZE "]", ptset->name,
+                      PointSetTypeName[ptset->type], rdim,
+                      dim_vals[0], dim_vals[1]);
             return CG_ERROR;
         }
         if (0 == strcmp(ptset->data_type,"I8")) {
             cglong_t total = 1;
-            cglong_t *pnts = CGNS_NEW(cglong_t, size);
+            cglong_t *pnts = CGNS_NEW(cglong_t, 2*rdim);
+            if (pnts == NULL) return CG_ERROR;
             if (cgio_read_all_data_type(cg->cgio, ptset->id, ptset->data_type, pnts)) {
                 cg_io_error("cgio_read_all_data_type");
+                CGNS_FREE(pnts);
                 return CG_ERROR;
             }
 #if CG_SIZEOF_SIZE == 32
-            if (cgio_check_dimensions(2*Idim, pnts)) {
+            if (cgio_check_dimensions((int)(2*rdim), pnts)) {
                 cg_io_error("cgio_check_dimensions");
+                CGNS_FREE(pnts);
                 return CG_ERROR;
             }
 #endif
-            for (i=0; i<Idim; i++) total *= (pnts[i+Idim]-pnts[i]+1);
+            for (i=0; i<rdim; i++) total *= (pnts[i+rdim]-pnts[i]+1);
             CGNS_FREE(pnts);
 #if CG_SIZEOF_SIZE == 32
             if (total > CG_MAX_INT32) {
@@ -3463,13 +4044,16 @@ int cgi_read_ptset(double parent_id, cgns_ptset *ptset)
             ptset->size_of_patch = (cgsize_t)total;
         }
         else if (0 == strcmp(ptset->data_type,"I4")) {
-            int *pnts = CGNS_NEW(int, size);
+            int *pnts = CGNS_NEW(int, 2*rdim);
+            if (pnts == NULL) return CG_ERROR;
             if (cgio_read_all_data_type(cg->cgio, ptset->id, ptset->data_type, pnts)) {
+
                 cg_io_error("cgio_read_all_data_type");
+                CGNS_FREE(pnts);
                 return CG_ERROR;
             }
             ptset->size_of_patch = 1;
-            for (i=0; i<Idim; i++) ptset->size_of_patch *= (pnts[i+Idim]-pnts[i]+1);
+            for (i=0; i<rdim; i++) ptset->size_of_patch *= (pnts[i+rdim]-pnts[i]+1);
             CGNS_FREE(pnts);
         }
         else {
@@ -3495,6 +4079,10 @@ int cgi_read_equations_node(int linked, cgns_equations** equations)
         return CG_ERROR;
     if (nnod > 0) {
         equations[0]->governing = CGNS_NEW(cgns_governing, 1);
+        if (equations[0]->governing == NULL) {
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         equations[0]->governing->id = id[0];
         equations[0]->governing->link = cgi_read_link(id[0]);
         equations[0]->governing->in_link = linked;
@@ -3531,6 +4119,11 @@ int cgi_read_equations_node(int linked, cgns_equations** equations)
             &equations[0]->governing->ndescr, &id)) return CG_ERROR;
         if (equations[0]->governing->ndescr > 0) {
             equations[0]->governing->descr = CGNS_NEW(cgns_descr, equations[0]->governing->ndescr);
+            if (equations[0]->governing->descr == NULL) {
+                equations[0]->governing->ndescr = 0;
+                CGNS_FREE(id);
+                return CG_ERROR;
+            }
             for (n = 0; n < equations[0]->governing->ndescr; n++) {
                 equations[0]->governing->descr[n].id = id[n];
                 equations[0]->governing->descr[n].link = cgi_read_link(id[n]);
@@ -3656,6 +4249,7 @@ int cgi_read_equations_from_list(int in_link, _childnode_t* nodelist, int nnodes
         return CG_OK;
     }
     equations[0] = CGNS_NEW(cgns_equations, 1);
+    if (equations[0] == NULL) return CG_ERROR;
     equations[0]->id = nodelist[start].id;
     equations[0]->link = cgi_read_link(nodelist[start].id);
     equations[0]->in_link = in_link;
@@ -3678,6 +4272,10 @@ int cgi_read_equations(int in_link, double parent_id,
         return CG_OK;
     }
     equations[0] = CGNS_NEW(cgns_equations, 1);
+    if (equations[0] == NULL) {
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     equations[0]->id = id[0];
     equations[0]->link = cgi_read_link(id[0]);
     equations[0]->in_link = in_link;
@@ -3704,6 +4302,10 @@ int cgi_read_model(int in_link, double parent_id, char *label,
         return CG_OK;
     }
     model[0] = CGNS_NEW(cgns_model,1);
+    if (model[0] == NULL) {
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     model[0]->id = id[0];
     model[0]->link = cgi_read_link(id[0]);
     model[0]->in_link = in_link;
@@ -3725,6 +4327,11 @@ int cgi_read_model(int in_link, double parent_id, char *label,
 
     if (model[0]->narrays>0) {
         model[0]->array = CGNS_NEW(cgns_array, model[0]->narrays);
+        if (model[0]->array == NULL) {
+            model[0]->narrays = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n=0; n<model[0]->narrays; n++) {
             model[0]->array[n].id = id[n];
             model[0]->array[n].link = cgi_read_link(id[n]);
@@ -3763,13 +4370,14 @@ int cgi_read_state_from_list(int in_link, const _childnode_t *nodelist, int nnod
         return CG_OK;
     }
     state[0] = CGNS_NEW(cgns_state, 1);
+    if (state[0] == NULL) return CG_ERROR;
     state[0]->id = nodelist[start].id;
     state[0]->link = cgi_read_link(nodelist[start].id);
     state[0]->in_link = in_link;
     linked = state[0]->link ? 1 : in_link;
 
     /* Name */
-    strcpy(state[0]->name, nodelist[start].name);
+    snprintf(state[0]->name, sizeof(state[0]->name), "%s", nodelist[start].name);
 
     /* initialize dependents */
     state[0]->data_class = CGNS_ENUMV(DataClassNull);
@@ -3787,8 +4395,13 @@ int cgi_read_state_from_list(int in_link, const _childnode_t *nodelist, int nnod
                 return CG_ERROR;
             }
             if (strcmp(name, "ReferenceStateDescription")) {
-                if (state[0]->ndescr == 0) state[0]->descr = CGNS_NEW(cgns_descr, 1);
-                else state[0]->descr = CGNS_RENEW(cgns_descr, state[0]->ndescr + 1, state[0]->descr);
+                cgns_descr *grown = state[0]->ndescr == 0 ? CGNS_NEW(cgns_descr, 1) :
+                    CGNS_RENEW(cgns_descr, state[0]->ndescr + 1, state[0]->descr);
+                if (grown == NULL) {
+                    CGNS_FREE(id);
+                    return CG_ERROR;
+                }
+                state[0]->descr = grown;
 
                 state[0]->descr[state[0]->ndescr].id = id[n];
                 state[0]->descr[state[0]->ndescr].link = cgi_read_link(id[n]);
@@ -3803,6 +4416,10 @@ int cgi_read_state_from_list(int in_link, const _childnode_t *nodelist, int nnod
                     return CG_ERROR;
                 }
                 state[0]->StateDescription = CGNS_NEW(cgns_descr, 1);
+                if (state[0]->StateDescription == NULL) {
+                    CGNS_FREE(id);
+                    return CG_ERROR;
+                }
                 state[0]->StateDescription->id = id[n];
                 state[0]->StateDescription->link = cgi_read_link(id[n]);
                 state[0]->StateDescription->in_link = linked;
@@ -3832,6 +4449,11 @@ int cgi_read_state_from_list(int in_link, const _childnode_t *nodelist, int nnod
         return CG_ERROR;
     if (state[0]->narrays > 0) {
         state[0]->array = CGNS_NEW(cgns_array, state[0]->narrays);
+        if (state[0]->array == NULL) {
+            state[0]->narrays = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n = 0; n < state[0]->narrays; n++) {
             state[0]->array[n].id = id[n];
             state[0]->array[n].link = cgi_read_link(id[n]);
@@ -3870,6 +4492,10 @@ int cgi_read_state(int in_link, double parent_id, cgns_state **state)
         return CG_OK;
     }
     state[0] = CGNS_NEW(cgns_state, 1);
+    if (state[0] == NULL) {
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     state[0]->id=id[0];
     state[0]->link=cgi_read_link(id[0]);
     state[0]->in_link=in_link;
@@ -3898,8 +4524,13 @@ int cgi_read_state(int in_link, double parent_id, cgns_state **state)
                 return CG_ERROR;
             }
             if (strcmp(name,"ReferenceStateDescription")) {
-                if (state[0]->ndescr==0) state[0]->descr = CGNS_NEW(cgns_descr, 1);
-                else state[0]->descr = CGNS_RENEW(cgns_descr, state[0]->ndescr+1, state[0]->descr);
+                cgns_descr *grown = state[0]->ndescr == 0 ? CGNS_NEW(cgns_descr, 1) :
+                    CGNS_RENEW(cgns_descr, state[0]->ndescr + 1, state[0]->descr);
+                if (grown == NULL) {
+                    CGNS_FREE(id);
+                    return CG_ERROR;
+                }
+                state[0]->descr = grown;
 
                 state[0]->descr[state[0]->ndescr].id = id[n];
                 state[0]->descr[state[0]->ndescr].link = cgi_read_link(id[n]);
@@ -3913,6 +4544,10 @@ int cgi_read_state(int in_link, double parent_id, cgns_state **state)
                     return CG_ERROR;
                 }
                 state[0]->StateDescription= CGNS_NEW(cgns_descr, 1);
+                if (state[0]->StateDescription == NULL) {
+                    CGNS_FREE(id);
+                    return CG_ERROR;
+                }
                 state[0]->StateDescription->id = id[n];
                 state[0]->StateDescription->link = cgi_read_link(id[n]);
                 state[0]->StateDescription->in_link = linked;
@@ -3942,6 +4577,11 @@ int cgi_read_state(int in_link, double parent_id, cgns_state **state)
         return CG_ERROR;
     if (state[0]->narrays>0) {
         state[0]->array = CGNS_NEW(cgns_array, state[0]->narrays);
+        if (state[0]->array == NULL) {
+            state[0]->narrays = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n=0; n<state[0]->narrays; n++) {
             state[0]->array[n].id = id[n];
             state[0]->array[n].link = cgi_read_link(id[n]);
@@ -3979,13 +4619,14 @@ int cgi_read_gravity_from_list(int in_link, const _childnode_t *nodelist, const 
         return CG_OK;
     }
     gravity[0] = CGNS_NEW(cgns_gravity, 1);
+    if (gravity[0] == NULL) return CG_ERROR;
     gravity[0]->id = nodelist[0].id;
     gravity[0]->link = cgi_read_link(nodelist[0].id);
     gravity[0]->in_link = in_link;
     linked = gravity[0]->link ? 1 : in_link;
 
     /* Name */
-    strcpy(gravity[0]->name, nodelist[0].name);
+    snprintf(gravity[0]->name, sizeof(gravity[0]->name), "%s", nodelist[0].name);
 
     /* initialize dependents */
     gravity[0]->vector = 0;
@@ -4007,6 +4648,10 @@ int cgi_read_gravity_from_list(int in_link, const _childnode_t *nodelist, const 
         /* GravityVector */
         if (strcmp(temp_name, "GravityVector") == 0) {
             gravity[0]->vector = CGNS_NEW(cgns_array, 1);
+            if (gravity[0]->vector == NULL) {
+                CGNS_FREE(id);
+                return CG_ERROR;
+            }
             gravity[0]->vector->id = id[i];
             gravity[0]->vector->link = cgi_read_link(id[i]);
             gravity[0]->vector->in_link = linked;
@@ -4053,7 +4698,12 @@ int cgi_read_gravity(int in_link, double parent_id, cgns_gravity **gravity)
         return CG_OK;
     }
     gravity[0] = CGNS_NEW(cgns_gravity, 1);
+    if (gravity[0] == NULL) {
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     gravity[0]->id=id[0];
+
     gravity[0]->link=cgi_read_link(id[0]);
     gravity[0]->in_link=in_link;
     linked = gravity[0]->link ? 1 : in_link;
@@ -4085,6 +4735,10 @@ int cgi_read_gravity(int in_link, double parent_id, cgns_gravity **gravity)
      /* GravityVector */
         if (strcmp(temp_name,"GravityVector")==0) {
             gravity[0]->vector = CGNS_NEW(cgns_array, 1);
+            if (gravity[0]->vector == NULL) {
+                CGNS_FREE(id);
+                return CG_ERROR;
+            }
             gravity[0]->vector->id = id[i];
             gravity[0]->vector->link = cgi_read_link(id[i]);
             gravity[0]->vector->in_link = linked;
@@ -4134,13 +4788,14 @@ int cgi_read_axisym_from_list(int in_link, _childnode_t* nodelist, int nnodes, c
         return CG_ERROR;
     }
     axisym[0] = CGNS_NEW(cgns_axisym, 1);
+    if (axisym[0] == NULL) return CG_ERROR;
     axisym[0]->id = nodelist[0].id;
     axisym[0]->link = cgi_read_link(nodelist[0].id);
     axisym[0]->in_link = in_link;
     linked = axisym[0]->link ? 1 : in_link;
 
     /* Name */
-    strcpy(axisym[0]->name, nodelist[0].name);
+    snprintf(axisym[0]->name, sizeof(axisym[0]->name), "%s", nodelist[0].name);
     
     /* initialize dependents */
     axisym[0]->narrays = 0;
@@ -4155,7 +4810,13 @@ int cgi_read_axisym_from_list(int in_link, _childnode_t* nodelist, int nnodes, c
     Optional: AxisymmetryAngle, CoordinateNames
      */
     if (cgi_get_nodes(axisym[0]->id, "DataArray_t", &nnod, &id)) return CG_ERROR;
-    if (nnod > 0) axisym[0]->array = CGNS_NEW(cgns_array, nnod);
+    if (nnod > 0) {
+        axisym[0]->array = CGNS_NEW(cgns_array, nnod);
+        if (axisym[0]->array == NULL) {
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
+    }
 
     for (i = 0; i < nnod; i++) {
         if (cgio_get_name(cg->cgio, id[i], temp_name)) {
@@ -4263,6 +4924,10 @@ int cgi_read_axisym(int in_link, double parent_id, cgns_axisym **axisym)
         return CG_ERROR;
     }
     axisym[0] = CGNS_NEW(cgns_axisym, 1);
+    if (axisym[0] == NULL) {
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     axisym[0]->id=id[0];
     axisym[0]->link=cgi_read_link(id[0]);
     axisym[0]->in_link=in_link;
@@ -4288,7 +4953,13 @@ int cgi_read_axisym(int in_link, double parent_id, cgns_axisym **axisym)
      Optional: AxisymmetryAngle, CoordinateNames
       */
     if (cgi_get_nodes(axisym[0]->id, "DataArray_t", &nnod, &id)) return CG_ERROR;
-    if (nnod > 0) axisym[0]->array = CGNS_NEW(cgns_array, nnod);
+    if (nnod > 0) {
+        axisym[0]->array = CGNS_NEW(cgns_array, nnod);
+        if (axisym[0]->array == NULL) {
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
+    }
 
     for (i=0; i<nnod; i++) {
         if (cgio_get_name(cg->cgio, id[i], temp_name)) {
@@ -4392,13 +5063,14 @@ int cgi_read_rotating_from_list(int in_link, _childnode_t* nodelist, int nnodes,
         return CG_OK;
     }
     rotating[0] = CGNS_NEW(cgns_rotating, 1);
+    if (rotating[0] == NULL) return CG_ERROR;
     rotating[0]->id = nodelist[0].id;
     rotating[0]->link = cgi_read_link(nodelist[0].id);
     rotating[0]->in_link = in_link;
     linked = rotating[0]->link ? 1 : in_link;
 
     /* Name */
-    strcpy(rotating[0]->name, nodelist[0].name);
+    snprintf(rotating[0]->name, sizeof(rotating[0]->name), "%s", nodelist[0].name);
     
     /* initialize dependents */
     rotating[0]->narrays = 0;
@@ -4413,7 +5085,13 @@ int cgi_read_rotating_from_list(int in_link, _childnode_t* nodelist, int nnodes,
     Optional: none
      */
     if (cgi_get_nodes(rotating[0]->id, "DataArray_t", &nnod, &id)) return CG_ERROR;
-    if (nnod > 0) rotating[0]->array = CGNS_NEW(cgns_array, nnod);
+    if (nnod > 0) {
+        rotating[0]->array = CGNS_NEW(cgns_array, nnod);
+        if (rotating[0]->array == NULL) {
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
+    }
 
     for (i = 0; i < nnod; i++) {
         if (cgio_get_name(cg->cgio, id[i], temp_name)) {
@@ -4474,7 +5152,12 @@ int cgi_read_rotating(int in_link, double parent_id, cgns_rotating **rotating)
         return CG_OK;
     }
     rotating[0] = CGNS_NEW(cgns_rotating, 1);
+    if (rotating[0] == NULL) {
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     rotating[0]->id=id[0];
+
     rotating[0]->link=cgi_read_link(id[0]);
     rotating[0]->in_link=in_link;
     linked = rotating[0]->link ? 1 : in_link;
@@ -4499,7 +5182,13 @@ int cgi_read_rotating(int in_link, double parent_id, cgns_rotating **rotating)
      Optional: none
       */
     if (cgi_get_nodes(rotating[0]->id, "DataArray_t", &nnod, &id)) return CG_ERROR;
-    if (nnod > 0) rotating[0]->array = CGNS_NEW(cgns_array, nnod);
+    if (nnod > 0) {
+        rotating[0]->array = CGNS_NEW(cgns_array, nnod);
+        if (rotating[0]->array == NULL) {
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
+    }
 
     for (i=0; i<nnod; i++) {
         if (cgio_get_name(cg->cgio, id[i], temp_name)) {
@@ -4564,6 +5253,7 @@ int cgi_read_converg_from_list(int in_link, _childnode_t *nodelist, int nnodes, 
         return CG_OK;
     }
     converg[0] = CGNS_NEW(cgns_converg, 1);
+    if (converg[0] == NULL) return CG_ERROR;
     converg[0]->id = nodelist[0].id;
     converg[0]->link = cgi_read_link(nodelist[0].id);
     converg[0]->in_link = in_link;
@@ -4597,8 +5287,13 @@ int cgi_read_converg_from_list(int in_link, _childnode_t *nodelist, int nnodes, 
                 return CG_ERROR;
             }
             if (strcmp(name, "NormDefinitions")) {
-                if (converg[0]->ndescr == 0) converg[0]->descr = CGNS_NEW(cgns_descr, 1);
-                else converg[0]->descr = CGNS_RENEW(cgns_descr, converg[0]->ndescr + 1, converg[0]->descr);
+                cgns_descr *grown = converg[0]->ndescr == 0 ? CGNS_NEW(cgns_descr, 1) :
+                    CGNS_RENEW(cgns_descr, converg[0]->ndescr + 1, converg[0]->descr);
+                if (grown == NULL) {
+                    CGNS_FREE(id);
+                    return CG_ERROR;
+                }
+                converg[0]->descr = grown;
                 converg[0]->descr[converg[0]->ndescr].id = id[n];
                 converg[0]->descr[converg[0]->ndescr].link = cgi_read_link(id[n]);
                 converg[0]->descr[converg[0]->ndescr].in_link = linked;
@@ -4612,6 +5307,10 @@ int cgi_read_converg_from_list(int in_link, _childnode_t *nodelist, int nnodes, 
                     return CG_ERROR;
                 }
                 converg[0]->NormDefinitions = CGNS_NEW(cgns_descr, 1);
+                if (converg[0]->NormDefinitions == NULL) {
+                    CGNS_FREE(id);
+                    return CG_ERROR;
+                }
                 converg[0]->NormDefinitions->id = id[n];
                 converg[0]->NormDefinitions->link = cgi_read_link(id[n]);
                 converg[0]->NormDefinitions->in_link = linked;
@@ -4640,6 +5339,11 @@ int cgi_read_converg_from_list(int in_link, _childnode_t *nodelist, int nnodes, 
         return CG_ERROR;
     if (converg[0]->narrays > 0) {
         converg[0]->array = CGNS_NEW(cgns_array, converg[0]->narrays);
+        if (converg[0]->array == NULL) {
+            converg[0]->narrays = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n = 0; n < converg[0]->narrays; n++) {
             converg[0]->array[n].id = id[n];
             converg[0]->array[n].link = cgi_read_link(id[n]);
@@ -4680,6 +5384,10 @@ int cgi_read_converg(int in_link, double parent_id, cgns_converg **converg)
         return CG_OK;
     }
     converg[0] = CGNS_NEW(cgns_converg, 1);
+    if (converg[0] == NULL) {
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     converg[0]->id = id[0];
     converg[0]->link = cgi_read_link(id[0]);
     converg[0]->in_link = in_link;
@@ -4721,8 +5429,13 @@ int cgi_read_converg(int in_link, double parent_id, cgns_converg **converg)
                 return CG_ERROR;
             }
             if (strcmp(name,"NormDefinitions")) {
-                if (converg[0]->ndescr==0) converg[0]->descr = CGNS_NEW(cgns_descr, 1);
-                else converg[0]->descr=CGNS_RENEW(cgns_descr,converg[0]->ndescr+1,converg[0]->descr);
+                cgns_descr *grown = converg[0]->ndescr == 0 ? CGNS_NEW(cgns_descr, 1) :
+                    CGNS_RENEW(cgns_descr, converg[0]->ndescr + 1, converg[0]->descr);
+                if (grown == NULL) {
+                    CGNS_FREE(id);
+                    return CG_ERROR;
+                }
+                converg[0]->descr = grown;
                 converg[0]->descr[converg[0]->ndescr].id = id[n];
                 converg[0]->descr[converg[0]->ndescr].link = cgi_read_link(id[n]);
                 converg[0]->descr[converg[0]->ndescr].in_link = linked;
@@ -4735,6 +5448,10 @@ int cgi_read_converg(int in_link, double parent_id, cgns_converg **converg)
                     return CG_ERROR;
                 }
                 converg[0]->NormDefinitions = CGNS_NEW(cgns_descr, 1);
+                if (converg[0]->NormDefinitions == NULL) {
+                    CGNS_FREE(id);
+                    return CG_ERROR;
+                }
                 converg[0]->NormDefinitions->id = id[n];
                 converg[0]->NormDefinitions->link = cgi_read_link(id[n]);
                 converg[0]->NormDefinitions->in_link = linked;
@@ -4763,6 +5480,11 @@ int cgi_read_converg(int in_link, double parent_id, cgns_converg **converg)
         return CG_ERROR;
     if (converg[0]->narrays>0) {
         converg[0]->array = CGNS_NEW(cgns_array, converg[0]->narrays);
+        if (converg[0]->array == NULL) {
+            converg[0]->narrays = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n=0; n<converg[0]->narrays; n++) {
             converg[0]->array[n].id = id[n];
             converg[0]->array[n].link = cgi_read_link(id[n]);
@@ -4801,6 +5523,11 @@ int cgi_read_discrete(int in_link, double parent_id, int *ndiscrete,
     }
 
     discrete[0] = CGNS_NEW(cgns_discrete, (*ndiscrete));
+    if (discrete[0] == NULL) {
+        (*ndiscrete) = 0;
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     for (n=0; n<(*ndiscrete); n++) {
         discrete[0][n].id = id[n];
         discrete[0][n].link = cgi_read_link(id[n]);
@@ -4847,6 +5574,11 @@ int cgi_read_discrete(int in_link, double parent_id, int *ndiscrete,
             &discrete[0][n].narrays, &idi)) return CG_ERROR;
         if (discrete[0][n].narrays>0) {
             discrete[0][n].array = CGNS_NEW(cgns_array, discrete[0][n].narrays);
+            if (discrete[0][n].array == NULL) {
+                discrete[0][n].narrays = 0;
+                CGNS_FREE(idi);
+                return CG_ERROR;
+            }
             for (i=0; i<discrete[0][n].narrays; i++) {
                 discrete[0][n].array[i].id = idi[i];
                 discrete[0][n].array[i].link = cgi_read_link(idi[i]);
@@ -4907,6 +5639,10 @@ int cgi_read_integral_from_list(int in_link, _childnode_t* nodelist, int nnodes,
     }
 
     integral[0] = CGNS_NEW(cgns_integral, (*nintegrals));
+    if (integral[0] == NULL) {
+        (*nintegrals) = 0;
+        return CG_ERROR;
+    }
     for (n = 0; n < (*nintegrals); n++) {
         integral[0][n].id = nodelist[n].id;
         integral[0][n].link = cgi_read_link(nodelist[n].id);
@@ -4929,6 +5665,11 @@ int cgi_read_integral_from_list(int in_link, _childnode_t* nodelist, int nnodes,
             return CG_ERROR;
         if (integral[0][n].narrays > 0) {
             integral[0][n].array = CGNS_NEW(cgns_array, integral[0][n].narrays);
+            if (integral[0][n].array == NULL) {
+                integral[0][n].narrays = 0;
+                CGNS_FREE(idi);
+                return CG_ERROR;
+            }
             for (i = 0; i < integral[0][n].narrays; i++) {
                 integral[0][n].array[i].id = idi[i];
                 integral[0][n].array[i].link = cgi_read_link(idi[i]);
@@ -4961,6 +5702,11 @@ int cgi_read_integral(int in_link, double parent_id, int *nintegrals,
     }
 
     integral[0] = CGNS_NEW(cgns_integral, (*nintegrals));
+    if (integral[0] == NULL) {
+        (*nintegrals) = 0;
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     for (n=0; n<(*nintegrals); n++) {
         integral[0][n].id = id[n];
         integral[0][n].link = cgi_read_link(id[n]);
@@ -4983,6 +5729,11 @@ int cgi_read_integral(int in_link, double parent_id, int *nintegrals,
             return CG_ERROR;
         if (integral[0][n].narrays>0) {
             integral[0][n].array = CGNS_NEW(cgns_array, integral[0][n].narrays);
+            if (integral[0][n].array == NULL) {
+                integral[0][n].narrays = 0;
+                CGNS_FREE(idi);
+                return CG_ERROR;
+            }
             for (i=0; i<integral[0][n].narrays; i++) {
                 integral[0][n].array[i].id = idi[i];
                 integral[0][n].array[i].link = cgi_read_link(idi[i]);
@@ -5027,6 +5778,11 @@ int cgi_read_rmotion(int in_link, double parent_id, int *nrmotions,
     }
 
     rmotion[0] = CGNS_NEW(cgns_rmotion, (*nrmotions));
+    if (rmotion[0] == NULL) {
+        (*nrmotions) = 0;
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     for (n=0; n<(*nrmotions); n++) {
         rmotion[0][n].id = id[n];
         rmotion[0][n].link = cgi_read_link(id[n]);
@@ -5052,6 +5808,11 @@ int cgi_read_rmotion(int in_link, double parent_id, int *nrmotions,
             return CG_ERROR;
         }
         rmotion[0][n].array = CGNS_NEW(cgns_array, rmotion[0][n].narrays);
+        if (rmotion[0][n].array == NULL) {
+            rmotion[0][n].narrays = 0;
+            CGNS_FREE(idi);
+            return CG_ERROR;
+        }
         for (i=0; i<rmotion[0][n].narrays; i++) {
             rmotion[0][n].array[i].id = idi[i];
             rmotion[0][n].array[i].link = cgi_read_link(idi[i]);
@@ -5112,6 +5873,11 @@ int cgi_read_amotion(int in_link, double parent_id, int *namotions,
     }
 
     amotion[0] = CGNS_NEW(cgns_amotion, (*namotions));
+    if (amotion[0] == NULL) {
+        (*namotions) = 0;
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     for (n=0; n<(*namotions); n++) {
         amotion[0][n].id = id[n];
         amotion[0][n].link = cgi_read_link(id[n]);
@@ -5146,6 +5912,11 @@ int cgi_read_amotion(int in_link, double parent_id, int *namotions,
 
         if (amotion[0][n].narrays>0) {
             amotion[0][n].array = CGNS_NEW(cgns_array, amotion[0][n].narrays);
+            if (amotion[0][n].array == NULL) {
+                amotion[0][n].narrays = 0;
+                CGNS_FREE(idi);
+                return CG_ERROR;
+            }
             for (i=0; i<amotion[0][n].narrays; i++) {
                 amotion[0][n].array[i].id = idi[i];
                 amotion[0][n].array[i].link = cgi_read_link(idi[i]);
@@ -5295,6 +6066,10 @@ int cgi_read_conversion(int in_link, double parent_id, cgns_conversion **convert
         return CG_OK;
     }
     convert[0] = CGNS_NEW(cgns_conversion, 1);
+    if (convert[0] == NULL) {
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     convert[0]->id = id[0];
     convert[0]->link = cgi_read_link(id[0]);
     convert[0]->in_link = in_link;
@@ -5328,6 +6103,11 @@ int cgi_read_exponents(int in_link, double parent_id, cgns_exponent **exponents)
         return CG_OK;
     }
     exponents[0] = CGNS_NEW(cgns_exponent, 1);
+    if (exponents[0] == NULL) {
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
+
     exponents[0]->id = id[0];
     exponents[0]->link = cgi_read_link(id[0]);
     exponents[0]->in_link = in_link;
@@ -5354,7 +6134,7 @@ int cgi_read_exponents(int in_link, double parent_id, cgns_exponent **exponents)
     if (nnod > 0) {
         int ierr;
         char_33 data_type, name;
-        void *data;
+        void *data, *data_new;
         ierr = cgi_read_node(id[0], name, data_type, &ndim, dim_vals,
                              &data, READ_DATA);
         CGNS_FREE(id);
@@ -5375,13 +6155,14 @@ int cgi_read_exponents(int in_link, double parent_id, cgns_exponent **exponents)
                 exponents[0]->name);
             return CG_ERROR;
         }
-        exponents[0]->data = (void *) realloc (exponents[0]->data,
+        data_new = cgi_realloc(exponents[0]->data,
             8 * size_of(exponents[0]->data_type));
-        if (exponents[0]->data == NULL) {
+        if (data_new == NULL) {
             CGNS_FREE(data);
-            cgi_error("realloc failed for DimensionalExponents");
             return CG_ERROR;
         }
+        exponents[0]->data = data_new;
+
         if (0 == strcmp(exponents[0]->data_type,"R4")) {
             float *exps = (float *)exponents[0]->data;
             for (ndim = 0; ndim < 3; ndim++)
@@ -5493,6 +6274,10 @@ int cgi_read_units(int in_link, double parent_id, cgns_units **units)
         return CG_OK;
     }
     units[0] = CGNS_NEW(cgns_units, 1);
+    if (units[0] == NULL) {
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     units[0]->id = id[0];
     units[0]->link = cgi_read_link(id[0]);
     units[0]->in_link = in_link;
@@ -5507,7 +6292,7 @@ int cgi_read_string(double id, char_33 name, char **string_data)
 {
     int n, ndim;
     char_33 data_type;
-    cgsize_t length[2], len=1;
+    cgsize_t length[CGIO_MAX_DIMENSIONS], len=1;
 
     if (cgi_read_node(id, name, data_type, &ndim, length, (void **)string_data, READ_DATA)) {
         cgi_error("Error reading string");
@@ -5540,6 +6325,7 @@ int cgi_read_DDD_from_list(int in_link, _childnode_t* nodebylabel[NofBaseLabel],
     nodelist = nodebylabel[LabelDescriptor_t];
     if (ndescr > 0) {
         descr[0] = CGNS_NEW(cgns_descr, ndescr);
+        if (descr[0] == NULL) return CG_ERROR;
         for (n = 0; n < (ndescr); n++) {
             descr[0][n].id = nodelist[n].id;
             descr[0][n].link = cgi_read_link(nodelist[n].id);
@@ -5563,6 +6349,7 @@ int cgi_read_DDD_from_list(int in_link, _childnode_t* nodebylabel[NofBaseLabel],
     nodelist = nodebylabel[LabelDimensionalUnits_t];
     if (ndimensional_units > 0) {
         units[0] = CGNS_NEW(cgns_units, 1);
+        if (units[0] == NULL) return CG_ERROR;
         units[0]->id = nodelist[0].id;
         units[0]->link = cgi_read_link(nodelist[0].id);
         units[0]->in_link = in_link;
@@ -5591,6 +6378,11 @@ int cgi_read_DDD(int in_link, double parent_id, int *ndescr,
     if (cgi_get_nodes(parent_id, "Descriptor_t", ndescr, &id)) return CG_ERROR;
     if (*ndescr>0) {
         descr[0] = CGNS_NEW(cgns_descr, (*ndescr));
+        if (descr[0] == NULL) {
+            (*ndescr) = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n=0; n<(*ndescr); n++) {
             descr[0][n].id = id[n];
             descr[0][n].link = cgi_read_link(id[n]);
@@ -5812,6 +6604,7 @@ int cgi_read_biter_from_list(int in_link, _childnode_t* nodelist, int nnodes, cg
     }
 
     biter[0] = CGNS_NEW(cgns_biter, 1);
+    if (biter[0] == NULL) return CG_ERROR;
 
     biter[0]->id = nodelist[0].id;
     biter[0]->link = cgi_read_link(nodelist[0].id);
@@ -5851,6 +6644,11 @@ int cgi_read_biter_from_list(int in_link, _childnode_t* nodelist, int nnodes, cg
         return CG_ERROR;
     if (biter[0]->narrays == 0) return CG_OK; /* If no arrays we're done. */
     biter[0]->array = CGNS_NEW(cgns_array, biter[0]->narrays);
+    if (biter[0]->array == NULL) {
+        biter[0]->narrays = 0;
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
 
     for (i = 0; i < (biter[0]->narrays); i++) {
         biter[0]->array[i].id = id[i];
@@ -5964,6 +6762,10 @@ int cgi_read_biter(int in_link, double parent_id, cgns_biter **biter)
     }
 
     biter[0] = CGNS_NEW(cgns_biter, 1);
+    if (biter[0] == NULL) {
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
 
     biter[0]->id = id[0];
     biter[0]->link = cgi_read_link(id[0]);
@@ -6004,6 +6806,11 @@ int cgi_read_biter(int in_link, double parent_id, cgns_biter **biter)
         return CG_ERROR;
     if (biter[0]->narrays == 0) return CG_OK; /* If no arrays we're done. */
     biter[0]->array = CGNS_NEW(cgns_array, biter[0]->narrays);
+    if (biter[0]->array == NULL) {
+        biter[0]->narrays = 0;
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
 
     for (i=0; i<(biter[0]->narrays); i++) {
         biter[0]->array[i].id = id[i];
@@ -6112,6 +6919,7 @@ int cgi_read_ziter(int in_link, double parent_id, cgns_ziter **ziter)
     }
 
     ziter[0] = CGNS_NEW(cgns_ziter, 1);
+    if (ziter[0] == NULL) goto cleanup;
     ziter[0]->id = id[0];
     ziter[0]->link = cgi_read_link(id[0]);
     ziter[0]->in_link = in_link;
@@ -6138,10 +6946,15 @@ int cgi_read_ziter(int in_link, double parent_id, cgns_ziter **ziter)
 
      /* DataArray_t */
     CGNS_FREE(id);
+    id = NULL;
     if (cgi_get_nodes(ziter[0]->id, "DataArray_t", &ziter[0]->narrays, &id))
         goto cleanup;
     if (ziter[0]->narrays==0) return CG_OK; /* If no arrays we're done. */
     ziter[0]->array = CGNS_NEW(cgns_array,ziter[0]->narrays);
+    if (ziter[0]->array == NULL) {
+        ziter[0]->narrays = 0;
+        goto cleanup;
+    }
 
     for (i=0; i<(ziter[0]->narrays); i++) {
         ziter[0]->array[i].id = id[i];
@@ -6191,6 +7004,10 @@ int cgi_read_user_data_from_list(int in_link, _childnode_t* nodelist, int nnodes
     }
 
     user_data[0] = CGNS_NEW(cgns_user_data, (*nuser_data));
+    if (user_data[0] == NULL) {
+        (*nuser_data) = 0;
+        return CG_ERROR;
+    }
     for (n = 0; n < (*nuser_data); n++) {
         user_data[0][n].id = nodelist[n].id;
         user_data[0][n].link = cgi_read_link(nodelist[n].id);
@@ -6213,6 +7030,11 @@ int cgi_read_user_data_from_list(int in_link, _childnode_t* nodelist, int nnodes
             &idi)) return CG_ERROR;
         if (user_data[0][n].narrays > 0) {
             user_data[0][n].array = CGNS_NEW(cgns_array, user_data[0][n].narrays);
+            if (user_data[0][n].array == NULL) {
+                user_data[0][n].narrays = 0;
+                CGNS_FREE(idi);
+                return CG_ERROR;
+            }
             for (i = 0; i < user_data[0][n].narrays; i++) {
                 user_data[0][n].array[i].id = idi[i];
                 user_data[0][n].array[i].link = cgi_read_link(idi[i]);
@@ -6240,6 +7062,11 @@ int cgi_read_user_data_from_list(int in_link, _childnode_t* nodelist, int nnodes
             char* fam;
             user_data[0][n].famname = CGNS_NEW(cgns_famname,
                 user_data[0][n].nfamname);
+            if (user_data[0][n].famname == NULL) {
+                user_data[0][n].nfamname = 0;
+                CGNS_FREE(idi);
+                return CG_ERROR;
+            }
             for (i = 0; i < user_data[0][n].nfamname; i++) {
                 user_data[0][n].famname[i].id = idi[i];
                 if (cgi_read_string(idi[i], user_data[0][n].famname[i].name,
@@ -6281,6 +7108,7 @@ int cgi_read_user_data_from_list(int in_link, _childnode_t* nodelist, int nnodes
                 return CG_ERROR;
             }
             user_data[0][n].ptset = CGNS_NEW(cgns_ptset, 1);
+            if (user_data[0][n].ptset == NULL) return CG_ERROR;
             if (strcmp(name, "ElementRange") == 0)
                 user_data[0][n].ptset->type = CGNS_ENUMV(ElementRange);
             else
@@ -6307,6 +7135,7 @@ int cgi_read_user_data_from_list(int in_link, _childnode_t* nodelist, int nnodes
                 return CG_ERROR;
             }
             user_data[0][n].ptset = CGNS_NEW(cgns_ptset, 1);
+            if (user_data[0][n].ptset == NULL) return CG_ERROR;
             if (strcmp(name, "ElementList") == 0)
                 user_data[0][n].ptset->type = CGNS_ENUMV(ElementList);
             else
@@ -6345,6 +7174,11 @@ int cgi_read_user_data(int in_link, double parent_id, int *nuser_data,
     }
 
     user_data[0] = CGNS_NEW(cgns_user_data, (*nuser_data));
+    if (user_data[0] == NULL) {
+        (*nuser_data) = 0;
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     for (n=0; n<(*nuser_data); n++) {
         user_data[0][n].id = id[n];
         user_data[0][n].link = cgi_read_link(id[n]);
@@ -6367,6 +7201,11 @@ int cgi_read_user_data(int in_link, double parent_id, int *nuser_data,
             &idi)) return CG_ERROR;
         if (user_data[0][n].narrays>0) {
             user_data[0][n].array = CGNS_NEW(cgns_array, user_data[0][n].narrays);
+            if (user_data[0][n].array == NULL) {
+                user_data[0][n].narrays = 0;
+                CGNS_FREE(idi);
+                return CG_ERROR;
+            }
             for (i=0; i<user_data[0][n].narrays; i++) {
                 user_data[0][n].array[i].id = idi[i];
                 user_data[0][n].array[i].link = cgi_read_link(idi[i]);
@@ -6394,6 +7233,11 @@ int cgi_read_user_data(int in_link, double parent_id, int *nuser_data,
             char *fam;
             user_data[0][n].famname = CGNS_NEW(cgns_famname,
                                                user_data[0][n].nfamname);
+            if (user_data[0][n].famname == NULL) {
+                user_data[0][n].nfamname = 0;
+                CGNS_FREE(idi);
+                return CG_ERROR;
+            }
             for (i = 0; i < user_data[0][n].nfamname; i++) {
                 user_data[0][n].famname[i].id = idi[i];
                 if (cgi_read_string(idi[i], user_data[0][n].famname[i].name,
@@ -6435,6 +7279,7 @@ int cgi_read_user_data(int in_link, double parent_id, int *nuser_data,
                 return CG_ERROR;
             }
             user_data[0][n].ptset = CGNS_NEW(cgns_ptset, 1);
+            if (user_data[0][n].ptset == NULL) return CG_ERROR;
             if (strcmp(name,"ElementRange")==0)
               user_data[0][n].ptset->type = CGNS_ENUMV( ElementRange );
             else
@@ -6461,6 +7306,7 @@ int cgi_read_user_data(int in_link, double parent_id, int *nuser_data,
                 return CG_ERROR;
             }
             user_data[0][n].ptset = CGNS_NEW(cgns_ptset, 1);
+            if (user_data[0][n].ptset == NULL) return CG_ERROR;
             if (strcmp(name,"ElementList")==0)
               user_data[0][n].ptset->type = CGNS_ENUMV( ElementList );
             else
@@ -6505,6 +7351,11 @@ int cgi_read_subregion(int in_link, double parent_id, int *nsubreg,
     }
 
     reg = CGNS_NEW(cgns_subreg, (*nsubreg));
+    if (reg == NULL) {
+        *nsubreg = 0;
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     *subreg = reg;
 
     for (n = 0; n < (*nsubreg); n++) {
@@ -6533,18 +7384,28 @@ int cgi_read_subregion(int in_link, double parent_id, int *nsubreg,
                 if (cgi_read_string(idi[i], name, &text)) return CG_ERROR;
                 if (0 == strcmp(name, "BCRegionName")) {
                     reg[n].bcname = CGNS_NEW(cgns_descr, 1);
+                    if (reg[n].bcname == NULL) {
+                        CGNS_FREE(text);
+                        CGNS_FREE(idi);
+                        return CG_ERROR;
+                    }
                     reg[n].bcname->id = idi[i];
                     reg[n].bcname->link = cgi_read_link(idi[i]);
                     reg[n].bcname->in_link = in_link;
-                    strcpy(reg[n].bcname->name, name);
+                    snprintf(reg[n].bcname->name, sizeof(reg[n].bcname->name), "%s", name);
                     reg[n].bcname->text = text;
                 }
                 else if (0 == strcmp(name, "GridConnectivityRegionName")) {
                     reg[n].gcname = CGNS_NEW(cgns_descr, 1);
+                    if (reg[n].gcname == NULL) {
+                        CGNS_FREE(text);
+                        CGNS_FREE(idi);
+                        return CG_ERROR;
+                    }
                     reg[n].gcname->id = idi[i];
                     reg[n].gcname->link = cgi_read_link(idi[i]);
                     reg[n].gcname->in_link = in_link;
-                    strcpy(reg[n].gcname->name, name);
+                    snprintf(reg[n].gcname->name, sizeof(reg[n].gcname->name), "%s", name);
                     reg[n].gcname->text = text;
                 }
                 else {
@@ -6557,6 +7418,12 @@ int cgi_read_subregion(int in_link, double parent_id, int *nsubreg,
             int j = 0;
             reg[n].ndescr = ndescr;
             reg[n].descr = CGNS_NEW(cgns_descr, ndescr);
+            if (reg[n].descr == NULL) {
+                reg[n].ndescr = 0;
+                CGNS_FREE(idi);
+                return CG_ERROR;
+            }
+
             for (i = 0; i < nn; i++) {
                 if (cgi_read_string(idi[i], name, &text)) return CG_ERROR;
                 if (strcmp(name, "BCRegionName") &&
@@ -6569,7 +7436,7 @@ int cgi_read_subregion(int in_link, double parent_id, int *nsubreg,
                     reg[n].descr[j].id = idi[i];
                     reg[n].descr[j].link = cgi_read_link(idi[i]);
                     reg[n].descr[j].in_link = in_link;
-                    strcpy(reg[n].descr[j].name, name);
+                    snprintf(reg[n].descr[j].name, sizeof(reg[n].descr[j].name), "%s", name);
                     reg[n].descr[j].text = text;
                     j++;
                 }
@@ -6597,6 +7464,11 @@ int cgi_read_subregion(int in_link, double parent_id, int *nsubreg,
               &idi)) return CG_ERROR;
         if (reg[n].narrays > 0) {
             reg[n].array = CGNS_NEW(cgns_array, reg[n].narrays);
+            if (reg[n].array == NULL) {
+                reg[n].narrays = 0;
+                CGNS_FREE(idi);
+                return CG_ERROR;
+            }
             for (i = 0; i < reg[n].narrays; i++) {
                 reg[n].array[i].id = idi[i];
                 reg[n].array[i].link = cgi_read_link(idi[i]);
@@ -6622,6 +7494,11 @@ int cgi_read_subregion(int in_link, double parent_id, int *nsubreg,
         if (reg[n].nfamname > 0) {
             char *fam;
             reg[n].famname = CGNS_NEW(cgns_famname, reg[n].nfamname);
+            if (reg[n].famname == NULL) {
+                reg[n].nfamname = 0;
+                CGNS_FREE(idi);
+                return CG_ERROR;
+            }
             for (i = 0; i < reg[n].nfamname; i++) {
                 reg[n].famname[i].id = idi[i];
                 if (cgi_read_string(idi[i], reg[n].famname[i].name, &fam)) return CG_ERROR;
@@ -6655,6 +7532,7 @@ int cgi_read_subregion(int in_link, double parent_id, int *nsubreg,
                 return CG_ERROR;
             }
             reg[n].ptset = CGNS_NEW(cgns_ptset, 1);
+            if (reg[n].ptset == NULL) return CG_ERROR;
             reg[n].ptset->type = CGNS_ENUMV(PointRange);
             reg[n].ptset->id=IR_id[nn];
             reg[n].ptset->link=cgi_read_link(IR_id[nn]);
@@ -6677,6 +7555,7 @@ int cgi_read_subregion(int in_link, double parent_id, int *nsubreg,
                 return CG_ERROR;
             }
             reg[n].ptset = CGNS_NEW(cgns_ptset, 1);
+            if (reg[n].ptset == NULL) return CG_ERROR;
             reg[n].ptset->type = CGNS_ENUMV(PointList);
             reg[n].ptset->id = IA_id[nn];
             reg[n].ptset->link = cgi_read_link(IA_id[nn]);
@@ -6699,11 +7578,32 @@ int cgi_read_subregion(int in_link, double parent_id, int *nsubreg,
     return CG_OK;
 }
 
+/* Allocate the in-memory buffer for size values of a node's data_type,
+   with room for a terminator after C1 data. Returns 1, with *data set to
+   NULL, if data_type is not one the library reads or the allocation
+   fails; the caller sets the error message for an unsupported type. */
+static int cgi_alloc_node_data(const char_33 data_type, cgsize_t size,
+                               void **data)
+{
+    size_t elem;
+
+    *data = NULL;
+    if (strcmp(data_type, "I4") && strcmp(data_type, "I8") &&
+        strcmp(data_type, "R4") && strcmp(data_type, "R8") &&
+        strcmp(data_type, "C1") && strcmp(data_type, "X4") &&
+        strcmp(data_type, "X8"))
+        return 1;
+    elem = size_of(data_type);
+    *data = cgi_malloc((size_t)size + (strcmp(data_type, "C1") ? 0 : 1), elem);
+    return *data == NULL ? CG_ERROR : CG_OK;
+}
+
 int cgi_read_node_data(double node_id, char_33 data_type,
     int* ndim, cgsize_t* dim_vals, void** data)
 {
-    int n;
     cgsize_t size = 1;
+
+    data[0] = NULL;
 
     /* read node data type */
     if (cgio_get_data_type(cg->cgio, node_id, data_type)) {
@@ -6721,21 +7621,24 @@ int cgi_read_node_data(double node_id, char_33 data_type,
         return CG_ERROR;
     }
 
-    /* allocate data */
-    for (n = 0; n < (*ndim); n++) size *= dim_vals[n];
-    if (size <= 0) {
-        cgi_error("Error reading node data");
+    /* allocate data, sized from dimensions the file supplies */
+    if (cgi_dims_count(*ndim, dim_vals, &size)) return CG_ERROR;
+    /* The type comes from the file. Reject types the library has no
+       in-memory form for, rather than reading into an unset pointer. */
+    if (size_of(data_type) == 0) {
+        cgi_error("Error reading node data: unsupported data type '%s'",
+                  data_type);
         return CG_ERROR;
     }
-    if (strcmp(data_type, "I4") == 0) data[0] = CGNS_NEW(int, size);
-    else if (strcmp(data_type, "I8") == 0) data[0] = CGNS_NEW(cglong_t, size);
-    else if (strcmp(data_type, "R4") == 0) data[0] = CGNS_NEW(float, size);
-    else if (strcmp(data_type, "R8") == 0) data[0] = CGNS_NEW(double, size);
-    else if (strcmp(data_type, "C1") == 0) data[0] = CGNS_NEW(char, size + 1);
+    if (cgi_check_node_data_size(node_id, data_type, size) ||
+        cgi_alloc_node_data(data_type, size, data))
+        return CG_ERROR;
 
     /* read data */
     if (cgio_read_all_data_type(cg->cgio, node_id, data_type, data[0])) {
         cg_io_error("cgio_read_all_data_type");
+        CGNS_FREE(data[0]);
+        data[0] = NULL;
         return CG_ERROR;
     }
     return CG_OK;
@@ -6745,8 +7648,9 @@ int cgi_read_node_data(double node_id, char_33 data_type,
 int cgi_read_node(double node_id, char_33 name, char_33 data_type,
                   int *ndim, cgsize_t *dim_vals, void **data, int data_flag)
 {
-    int n;
     cgsize_t size=1;
+
+    if (data_flag && data) data[0] = NULL;
 
      /* name of node */
     if (cgio_get_name(cg->cgio, node_id, name)) {
@@ -6773,21 +7677,27 @@ int cgi_read_node(double node_id, char_33 name, char_33 data_type,
      /* Skipping data */
     if (!data_flag) return CG_OK;
 
-     /* allocate data */
-    for (n=0; n<(*ndim); n++) size*=dim_vals[n];
-    if (size<=0) {
-        cgi_error("Error reading node %s",name);
+     /* allocate data, sized from dimensions the file supplies */
+    if (cgi_dims_count(*ndim, dim_vals, &size)) {
+        cgi_error("Error reading node %s", name);
         return CG_ERROR;
     }
-    if (strcmp(data_type,"I4")==0) data[0]=CGNS_NEW(int, size);
-    else if (strcmp(data_type,"I8")==0) data[0]=CGNS_NEW(cglong_t, size);
-    else if (strcmp(data_type,"R4")==0) data[0]=CGNS_NEW(float, size);
-    else if (strcmp(data_type,"R8")==0) data[0]=CGNS_NEW(double, size);
-    else if (strcmp(data_type,"C1")==0) data[0]=CGNS_NEW(char, size+1);
+    /* The type comes from the file. Reject types the library has no
+       in-memory form for, rather than reading into an unset pointer. */
+    if (size_of(data_type) == 0) {
+        cgi_error("Error reading node %s: unsupported data type '%s'",
+                  name, data_type);
+        return CG_ERROR;
+    }
+    if (cgi_check_node_data_size(node_id, data_type, size) ||
+        cgi_alloc_node_data(data_type, size, data))
+        return CG_ERROR;
 
      /* read data */
     if (cgio_read_all_data_type(cg->cgio, node_id, data_type, data[0])) {
         cg_io_error("cgio_read_all_data_type");
+        CGNS_FREE(data[0]);
+        data[0] = NULL;
         return CG_ERROR;
     }
     return CG_OK;
@@ -6810,6 +7720,7 @@ cgns_link *cgi_read_link (double node_id)
         }
         len = name_len + file_len + 2;
         link = (cgns_link *) cgi_malloc (1, len + sizeof(cgns_link));
+        if (link == NULL) return CG_OK;
         link->filename = (char *)(link + 1);
         link->name_in_file = link->filename + file_len + 1;
         if (cgio_get_link(cg->cgio, node_id, link->filename,
@@ -6886,6 +7797,11 @@ int cgi_read_particle(cgns_pzone *pzone)
    if (pzone->nfamname > 0) {
        char *fam;
        pzone->famname = CGNS_NEW(cgns_famname, pzone->nfamname);
+       if (pzone->famname == NULL) {
+           pzone->nfamname = 0;
+           CGNS_FREE(id);
+           return CG_ERROR;
+       }
        for (n = 0; n < pzone->nfamname; n++) {
            pzone->famname[n].id = id[n];
            if (cgi_read_string(id[n], pzone->famname[n].name, &fam)) return CG_ERROR;
@@ -6940,6 +7856,11 @@ int cgi_read_particle_sol(int in_link, double parent_id, int *nsols, cgns_psol *
     }
 
     sol[0] = CGNS_NEW(cgns_psol, (*nsols));
+    if (sol[0] == NULL) {
+        (*nsols) = 0;
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     for (s=0; s<(*nsols); s++) {
         sol[0][s].id = id[s];
         sol[0][s].link = cgi_read_link(id[s]);
@@ -6969,6 +7890,11 @@ int cgi_read_particle_sol(int in_link, double parent_id, int *nsols, cgns_psol *
             &idf)) return CG_ERROR;
         if (sol[0][s].nfields > 0) {
             sol[0][s].field = CGNS_NEW(cgns_array, sol[0][s].nfields);
+            if (sol[0][s].field == NULL) {
+                sol[0][s].nfields = 0;
+                CGNS_FREE(idf);
+                return CG_ERROR;
+            }
             for (z=0; z<sol[0][s].nfields; z++) {
                 sol[0][s].field[z].id = idf[z];
                 sol[0][s].field[z].link = cgi_read_link(idf[z]);
@@ -7033,6 +7959,11 @@ int cgi_read_particle_pcoor(int in_link, double parent_id, int *npcoor, cgns_pco
     if ((*npcoor)<=0) return CG_OK;
 
     pcoor[0] = CGNS_NEW(cgns_pcoor, (*npcoor));
+    if (pcoor[0] == NULL) {
+        (*npcoor) = 0;
+        CGNS_FREE(idg);
+        return CG_ERROR;
+    }
 
     for (g=0; g<(*npcoor); g++) {
         pcoor[0][g].id = idg[g];
@@ -7051,6 +7982,11 @@ int cgi_read_particle_pcoor(int in_link, double parent_id, int *npcoor, cgns_pco
             &id)) return CG_ERROR;
         if (pcoor[0][g].ncoords > 0) {
             pcoor[0][g].coord = CGNS_NEW(cgns_array, pcoor[0][g].ncoords);
+            if (pcoor[0][g].coord == NULL) {
+                pcoor[0][g].ncoords = 0;
+                CGNS_FREE(id);
+                return CG_ERROR;
+            }
             for (p=0; p<pcoor[0][g].ncoords; p++) {
                 pcoor[0][g].coord[p].id = id[p];
                 pcoor[0][g].coord[p].link = cgi_read_link(id[p]);
@@ -7113,6 +8049,7 @@ int cgi_read_piter(int in_link, double parent_id, cgns_ziter **piter)
     }
 
     piter[0] = CGNS_NEW(cgns_ziter, 1);
+    if (piter[0] == NULL) goto cleanup;
     piter[0]->id = id[0];
     piter[0]->link = cgi_read_link(id[0]);
     piter[0]->in_link = in_link;
@@ -7139,10 +8076,15 @@ int cgi_read_piter(int in_link, double parent_id, cgns_ziter **piter)
 
     /* DataArray_t */
     CGNS_FREE(id);
+    id = NULL;
     if (cgi_get_nodes(piter[0]->id, "DataArray_t", &piter[0]->narrays, &id))
        goto cleanup;
     if (piter[0]->narrays==0) return CG_OK; /* If no arrays we're done. */
     piter[0]->array = CGNS_NEW(cgns_array, piter[0]->narrays);
+    if (piter[0]->array == NULL) {
+        piter[0]->narrays = 0;
+        goto cleanup;
+    }
 
     for (i=0; i<(piter[0]->narrays); i++) {
        piter[0]->array[i].id = id[i];
@@ -7188,6 +8130,10 @@ int cgi_read_particle_model(int in_link, double parent_id, char *label,
         return CG_OK;
     }
     model[0] = CGNS_NEW(cgns_pmodel,1);
+    if (model[0] == NULL) {
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     model[0]->id = id[0];
     model[0]->link = cgi_read_link(id[0]);
     model[0]->in_link = in_link;
@@ -7209,6 +8155,11 @@ int cgi_read_particle_model(int in_link, double parent_id, char *label,
 
     if (model[0]->narrays>0) {
         model[0]->array = CGNS_NEW(cgns_array, model[0]->narrays);
+        if (model[0]->array == NULL) {
+            model[0]->narrays = 0;
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         for (n=0; n<model[0]->narrays; n++) {
             model[0]->array[n].id = id[n];
             model[0]->array[n].link = cgi_read_link(id[n]);
@@ -7248,6 +8199,10 @@ int cgi_read_particle_equations_node(int linked, cgns_pequations** equations)
         return CG_ERROR;
     if (nnod > 0) {
         equations[0]->governing = CGNS_NEW(cgns_pgoverning, 1);
+        if (equations[0]->governing == NULL) {
+            CGNS_FREE(id);
+            return CG_ERROR;
+        }
         equations[0]->governing->id = id[0];
         equations[0]->governing->link = cgi_read_link(id[0]);
         equations[0]->governing->in_link = linked;
@@ -7262,6 +8217,11 @@ int cgi_read_particle_equations_node(int linked, cgns_pequations** equations)
             &equations[0]->governing->ndescr, &id)) return CG_ERROR;
         if (equations[0]->governing->ndescr > 0) {
             equations[0]->governing->descr = CGNS_NEW(cgns_descr, equations[0]->governing->ndescr);
+            if (equations[0]->governing->descr == NULL) {
+                equations[0]->governing->ndescr = 0;
+                CGNS_FREE(id);
+                return CG_ERROR;
+            }
             for (n = 0; n < equations[0]->governing->ndescr; n++) {
                 equations[0]->governing->descr[n].id = id[n];
                 equations[0]->governing->descr[n].link = cgi_read_link(id[n]);
@@ -7342,6 +8302,7 @@ int cgi_read_particle_equations_from_list(int in_link, _childnode_t* nodelist, i
         return CG_OK;
     }
     equations[0] = CGNS_NEW(cgns_pequations, 1);
+    if (equations[0] == NULL) return CG_ERROR;
     equations[0]->id = nodelist[start].id;
     equations[0]->link = cgi_read_link(nodelist[start].id);
     equations[0]->in_link = in_link;
@@ -7364,7 +8325,12 @@ int cgi_read_particle_equations(int in_link, double parent_id,
         return CG_OK;
     }
     equations[0] = CGNS_NEW(cgns_pequations, 1);
+    if (equations[0] == NULL) {
+        CGNS_FREE(id);
+        return CG_ERROR;
+    }
     equations[0]->id = id[0];
+
     equations[0]->link = cgi_read_link(id[0]);
     equations[0]->in_link = in_link;
     linked = equations[0]->link ? 1 : in_link;
@@ -7452,37 +8418,51 @@ int cgi_check_location(int dim, CGNS_ENUMT(ZoneType_t) type,
 
 int cgi_read_int_data(double id, char_33 data_type, cgsize_t cnt, cgsize_t *data)
 {
-    cgsize_t n;
+    cgsize_t n, dims[CGIO_MAX_DIMENSIONS];
+    cglong_t nvals = 1;
+    int ndim;
+
+    /* The node is read whole into a buffer of cnt values, so it must
+       not hold more than that. Callers compute cnt from the expected
+       shape, which a malformed file need not match. */
+    if (cgio_get_dimensions(cg->cgio, id, &ndim, dims)) {
+        cg_io_error("cgio_get_dimensions");
+        return CG_ERROR;
+    }
+    for (n = 0; n < ndim; n++) {
+        if (dims[n] < 0 || (dims[n] > 0 && nvals > cnt / dims[n])) {
+            cgi_error("node holds more data than expected (%" PRIdCGSIZE
+                      " values)", cnt);
+            return CG_ERROR;
+        }
+        nvals *= dims[n];
+    }
 
 #if CG_SIZEOF_SIZE == 64
     if (0 == strcmp(data_type, "I4")) {
-        int *pnts = (int *)malloc((size_t)(cnt*sizeof(int)));
-        if (NULL == pnts) {
-            cgi_error("Error allocating I4->I8 data array...");
-            return CG_ERROR;
-        }
+        /* nvals <= cnt was checked above */
+        int *pnts = CGNS_NEW(int, nvals);
+        if (NULL == pnts) return CG_ERROR;
         if (cgio_read_all_data_type(cg->cgio, id, data_type,(void *)pnts)) {
             cg_io_error("cgio_read_all_data_type");
             CGNS_FREE(pnts);
             return CG_ERROR;
         }
-        for (n = 0; n < cnt; n++)
+        for (n = 0; n < nvals; n++)
             data[n] = (cgsize_t)pnts[n];
         CGNS_FREE(pnts);
     }
 #else
     if (0 == strcmp(data_type, "I8")) {
-        cglong_t *pnts = (cglong_t *)malloc((size_t)(cnt*sizeof(cglong_t)));
-        if (NULL == pnts) {
-            cgi_error("Error allocating I8->I4 data array...");
-            return CG_ERROR;
-        }
+        /* nvals <= cnt was checked above */
+        cglong_t *pnts = CGNS_NEW(cglong_t, nvals);
+        if (NULL == pnts) return CG_ERROR;
         if (cgio_read_all_data_type(cg->cgio, id, data_type, (void *)pnts)) {
             cg_io_error("cgio_read_all_data_type");
             CGNS_FREE(pnts);
             return CG_ERROR;
         }
-        for (n = 0; n < cnt; n++)
+        for (n = 0; n < nvals; n++)
             data[n] = (cgsize_t)pnts[n];
         CGNS_FREE(pnts);
     }
@@ -7529,11 +8509,14 @@ int cgi_read_offset_data_type(double id, char const *data_type, cgsize_t start, 
     else {
         if (cg->filetype == CGIO_FILE_ADF || cg->filetype == CGIO_FILE_ADF2) {
             void* conv_data = NULL;
-            conv_data = malloc(((size_t)cnt) * size_of(data_type));
-            if (conv_data == NULL) {
-                cgi_error("Error allocating conv_data");
+            if (cnt < 1) {
+                cgi_error("Invalid range %" PRIdCGSIZE " to %" PRIdCGSIZE,
+                          start, end);
                 return CG_ERROR;
             }
+            conv_data = cgi_malloc((size_t)cnt, size_of(data_type));
+            if (conv_data == NULL) return CG_ERROR;
+
             if (cgio_read_data_type(cg->cgio, id,
                 s_start, s_end, s_stride,
                 data_type,
@@ -7844,6 +8827,7 @@ int cgi_write(int file_number)
     for (b=0; b<cg->nbases; b++) {
         int *data;
         data = CGNS_NEW(int, 2);
+        if (data == NULL) return CG_ERROR;
         base = &(cg->base[b]);
 
         data[0]=base->cell_dim;
@@ -10502,11 +11486,8 @@ int cgi_array_general_read(
             return CG_ERROR;
         }
         void *conv_data;
-        conv_data = malloc(((size_t)numpt)*size_of(array->data_type));
-        if (conv_data == NULL) {
-            cgi_error("Error allocating conv_data");
-            return CG_ERROR;
-        }
+        conv_data = cgi_malloc((size_t)numpt, size_of(array->data_type));
+        if (conv_data == NULL) return CG_ERROR;
         if (access_full_range) {
             if (cgio_read_all_data_type(cg->cgio, array->id, array->data_type, conv_data)) {
                 free(conv_data);
@@ -10633,12 +11614,11 @@ int cgi_array_general_write(
     else {
          /* add a DataArray_t node if not already done */
         if (p_narraylist) {
-            if (*p_narraylist == 0) {
-                *p_arraylist = CGNS_NEW(cgns_array, (*p_narraylist)+1);
-            } else {
-                *p_arraylist = CGNS_RENEW(cgns_array, (*p_narraylist)+1,
-                                          *p_arraylist);
-            }
+            cgns_array *grown = *p_narraylist == 0 ?
+                CGNS_NEW(cgns_array, (*p_narraylist)+1) :
+                CGNS_RENEW(cgns_array, (*p_narraylist)+1, *p_arraylist);
+            if (grown == NULL) return CG_ERROR;
+            *p_arraylist = grown;
             array = &((*p_arraylist)[*p_narraylist]);
             ++(*p_narraylist);
             (*A) = *p_narraylist;
@@ -10692,11 +11672,8 @@ int cgi_array_general_write(
             return CG_ERROR;
         }
         void *conv_data;
-        conv_data = malloc(((size_t)numpt)*size_of(array->data_type));
-        if (conv_data == NULL) {
-            cgi_error("Error allocating conv_data");
-            return CG_ERROR;
-        }
+        conv_data = cgi_malloc((size_t)numpt, size_of(array->data_type));
+        if (conv_data == NULL) return CG_ERROR;
         if (cgi_convert_data(numpt, m_type, data, s_type, conv_data))
           {
               free(conv_data);
@@ -10757,6 +11734,7 @@ int cgi_sort_names(int nnam, double *ids)
     char_33 *names;
 
     names = CGNS_NEW(char_33, nnam);
+    if (names == NULL) return CG_ERROR;
     for (i=0; i<nnam; i++) {
         if (cgio_get_name(cg->cgio, ids[i], names[i])) {
             cg_io_error("cgio_get_name");
@@ -10803,9 +11781,11 @@ int cgi_get_nodes(double parent_id, char *label, int *nnodes, double **id)
     }
     if (nchildren < 1) return CG_OK;
     idlist = CGNS_NEW (double, nchildren);
+    if (idlist == NULL) return CG_ERROR;
     if (cgio_children_ids(cg->cgio, parent_id, 1, nchildren,
             &len, idlist)) {
         cg_io_error ("cgio_children_ids");
+        CGNS_FREE (idlist);
         return CG_ERROR;
     }
     if (len != nchildren) {
@@ -10817,6 +11797,7 @@ int cgi_get_nodes(double parent_id, char *label, int *nnodes, double **id)
     for (nid = 0, n = 0; n < nchildren; n++) {
         if (cgio_get_label(cg->cgio, idlist[n], nodelabel)) {
             cg_io_error ("cgio_get_label");
+            CGNS_FREE (idlist);
             return CG_ERROR;
         }
         if (0 == strcmp (nodelabel, label)) {
@@ -10980,6 +11961,8 @@ int cgi_check_mode(char const *filename, int file_mode, int mode_wanted)
  *        Miscellaneous                        *
 \***********************************************************************/
 
+/* Returns 1 if the interface was added, 0 if it was already recorded,
+   and -1 (error message set) if memory could not be allocated. */
 int cgi_add_czone(char_33 zonename, cgsize6_t range, cgsize6_t donor_range,
                   int index_dim, int *ndouble, char_33 **Dzonename,
                   cgsize6_t **Drange, cgsize6_t **Ddonor_range)
@@ -11016,15 +11999,25 @@ int cgi_add_czone(char_33 zonename, cgsize6_t range, cgsize6_t donor_range,
 
      /* save new interface */
      /* allocate memory */
-    if ((*ndouble)==0) {
-        Dzonename[0]    = CGNS_NEW(char_33,     (*ndouble)+1);
-        Drange[0]       = CGNS_NEW(cgsize6_t,   (*ndouble)+1);
-        Ddonor_range[0] = CGNS_NEW(cgsize6_t,   (*ndouble)+1);
-    } else {
-        Dzonename[0]    = CGNS_RENEW(char_33,   (*ndouble)+1, Dzonename[0]);
-        Drange[0]       = CGNS_RENEW(cgsize6_t, (*ndouble)+1, Drange[0]);
-        Ddonor_range[0] = CGNS_RENEW(cgsize6_t, (*ndouble)+1, Ddonor_range[0]);
+    {
+        /* each array keeps its old block until it is grown, so a failure
+           leaves all three valid for the caller to free */
+        char_33 *names = (*ndouble) == 0 ?
+            CGNS_NEW(char_33, (*ndouble)+1) :
+            CGNS_RENEW(char_33, (*ndouble)+1, Dzonename[0]);
+        cgsize6_t *ranges;
+        if (names == NULL) return -1;
+        Dzonename[0] = names;
+        ranges = (*ndouble) == 0 ? CGNS_NEW(cgsize6_t, (*ndouble)+1) :
+            CGNS_RENEW(cgsize6_t, (*ndouble)+1, Drange[0]);
+        if (ranges == NULL) return -1;
+        Drange[0] = ranges;
+        ranges = (*ndouble) == 0 ? CGNS_NEW(cgsize6_t, (*ndouble)+1) :
+            CGNS_RENEW(cgsize6_t, (*ndouble)+1, Ddonor_range[0]);
+        if (ranges == NULL) return -1;
+        Ddonor_range[0] = ranges;
     }
+
      /* store interface info temporarily */
     strcpy(Dzonename[0][(*ndouble)],zonename);
     for (j=0; j<index_dim; j++) {
@@ -11234,11 +12227,17 @@ cgns_zcoor *cgi_get_zcoorGC(cgns_file *cg, int B, int Z)
 
     if (zone->nzcoor == 0 && (cg->mode == CG_MODE_WRITE || cg->mode == CG_MODE_MODIFY)) {
         zone->zcoor = CGNS_NEW(cgns_zcoor, 1);
+        if (zone->zcoor == NULL) return CG_OK;
         strcpy(zone->zcoor->name, "GridCoordinates");
         zone->zcoor->id = 0;
         zone->zcoor->link = 0;
         zone->zcoor->ndescr = 0;
         zone->zcoor->rind_planes = CGNS_NEW(int, 2*index_dim);
+        if (zone->zcoor->rind_planes == NULL) {
+            CGNS_FREE(zone->zcoor);
+            zone->zcoor = NULL;
+            return CG_OK;
+        }
         for (i=0; i<2*index_dim; i++) zone->zcoor->rind_planes[i]=0;
         zone->zcoor->ncoords = 0;
         zone->zcoor->data_class = CGNS_ENUMV( DataClassNull );
@@ -11352,6 +12351,7 @@ cgns_zconn *cgi_get_zconn(cgns_file *cg, int B, int Z)
     if (zone->zconn == 0) {
         if (cg->mode == CG_MODE_WRITE) {
             zone->zconn = CGNS_NEW(cgns_zconn, 1);
+            if (zone->zconn == NULL) return CG_OK;
             strcpy(zone->zconn->name, "ZoneGridConnectivity");
             zone->zconn->id=0;
             zone->zconn->link=0;
@@ -11437,6 +12437,7 @@ cgns_zboco *cgi_get_zboco(cgns_file *cg, int B, int Z)
     if (zone->zboco == 0) {
         if (cg->mode == CG_MODE_WRITE) {
             zone->zboco = CGNS_NEW(cgns_zboco, 1);
+            if (zone->zboco == NULL) return CG_OK;
             strcpy(zone->zboco->name,"ZoneBC");
             zone->zboco->id=0;
             zone->zboco->link=0;
@@ -11773,6 +12774,7 @@ cgns_pcoor *cgi_get_particle_pcoorPC(cgns_file *cg, int B, int P)
 
     if (pzone->npcoor == 0 && (cg->mode == CG_MODE_WRITE || cg->mode == CG_MODE_MODIFY)) {
         pzone->pcoor = CGNS_NEW(cgns_pcoor, 1);
+        if (pzone->pcoor == NULL) return CG_OK;
         strcpy(pzone->pcoor->name, "ParticleCoordinates");
         pzone->pcoor->id = 0;
         pzone->pcoor->link = 0;
@@ -11884,7 +12886,7 @@ static int cgi_add_posit(void *pos, char *label, int index, double id)
         return CG_ERROR;
     }
     posit_stack[posit_depth].posit = pos;
-    strcpy (posit_stack[posit_depth].label, label);
+    snprintf(posit_stack[posit_depth].label, sizeof(posit_stack[posit_depth].label), "%s", label);
     posit_stack[posit_depth].index = index;
     posit_stack[posit_depth].id = id;
     posit = &posit_stack[posit_depth++];
@@ -15148,14 +16150,27 @@ cgns_array *cgi_array_address(int local_mode, int allow_dup, int given_no,
             if (section->connect==0 && strcmp(given_name,"ElementConnectivity")==0) {
                 section->connect = CGNS_NEW(cgns_array, 1);
                 array = section->connect;
+                if (array == NULL) {
+                    (*ier) = CG_ERROR;
+                    return CG_OK;
+                }
             } else if (section->parelem==0 && (strcmp(given_name,"ParentElements")==0 ||
                        0 == strcmp(given_name, "ParentData"))) {
                 section->parelem = CGNS_NEW(cgns_array, 1);
                 array = section->parelem;
+                if (array == NULL) {
+                    (*ier) = CG_ERROR;
+                    return CG_OK;
+                }
             } else if (section->parface==0 && strcmp(given_name,"ParentElementsPosition")==0) {
                 section->parface = CGNS_NEW(cgns_array, 1);
                 array = section->parface;
+                if (array == NULL) {
+                    (*ier) = CG_ERROR;
+                    return CG_OK;
+                }
             } else {
+
                 if (cg->mode == CG_MODE_WRITE) error1=1;
                 else {
                     parent_id = section->id;

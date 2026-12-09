@@ -115,7 +115,8 @@ static char *cgio_ErrorMessage[] = {
     "too many open files",
     "dimensions exceed that for a 32-bit integer",
     "file has the wrong specified type",
-    "not a HDF5 file - required for parallel"
+    "not a HDF5 file - required for parallel",
+    "node data size exceeds what the file stores"
 };
 #define CGIO_MAX_ERRORS ((int)(sizeof(cgio_ErrorMessage)/sizeof(char *)))
 
@@ -156,13 +157,25 @@ static cgns_io *get_cgnsio (int cgio_num, int write)
 
 /*---------------------------------------------------------*/
 
+/* Bytes held by a node with these dimensions, read from the file.
+   Returns -1 if the rank or a dimension is invalid or the product
+   overflows. */
 static cglong_t compute_data_size (const char *data_type,
     int ndims, const cgsize_t *dims)
 {
-    int size;
-    cglong_t count;
+    int n, size;
+    cglong_t count = 1, limit = (cglong_t)(((size_t)-1) >> 1);
 
-    size = cgio_compute_data_size (data_type, ndims, dims, &count);
+    if (ndims < 0 || ndims > CGIO_MAX_DIMENSIONS) return -1;
+    if (ndims == 0) return 0;
+    size = cgio_compute_data_size (data_type, 0, dims, &count);
+    count = 1;
+    for (n = 0; n < ndims; n++) {
+        if (dims[n] < 0) return -1;
+        if (dims[n] > 0 && count > limit / dims[n]) return -1;
+        count *= dims[n];
+    }
+    if (size > 0 && count > limit / size) return -1;
     return (cglong_t)size * count;
 }
 
@@ -319,17 +332,15 @@ static int rewrite_file (int cginp, const char *filename)
 
 int cgio_path_add (const char *path)
 {
+    char **paths;
+
     if (path == NULL || !*path)
         return set_error(CGIO_ERR_NULL_FILE);
-    if (cgio_n_paths)
-        cgio_paths = (char **) realloc (cgio_paths,
-            (cgio_n_paths+1) * sizeof(char *));
-    else
-        cgio_paths = (char **) malloc (sizeof(char *));
-    if (cgio_paths == NULL) {
-        cgio_n_paths = 0;
+    paths = (char **) realloc (cgio_paths,
+        (cgio_n_paths+1) * sizeof(char *));
+    if (paths == NULL)
         return set_error(CGIO_ERR_MALLOC);
-    }
+    cgio_paths = paths;
     cgio_paths[cgio_n_paths] = (char *) malloc (strlen(path)+1);
     if (cgio_paths[cgio_n_paths] == NULL)
         return set_error(CGIO_ERR_MALLOC);
@@ -751,9 +762,69 @@ int cgio_copy_dimensions (int ndims, const cglong_t *dims64, cgsize_t *dims)
     return CGIO_ERR_NONE;
 }
 
+/*---------------------------------------------------------*/
+
+/* Data of at most this many bytes is not checked against the file:
+   HDF5 reads unallocated datasets as fill values, and small nodes
+   are cheap to read whatever the file holds. */
+#define CGIO_DATA_SIZE_SLACK (64 * 1024)
+
+/* Check that reading nbytes of data from node id is plausible given
+   what the file stores for it, before a caller allocates nbytes from
+   the node's dimensions. ADF stores data uncompressed in the file
+   holding the node; for HDF5 the bound comes from the storage HDF5
+   has allocated for the dataset. */
+int cgio_check_data_size (int cgio_num, double id, cglong_t nbytes)
+{
+    int ierr;
+    cglong_t max_bytes = -1;
+    cgns_io *cgio;
+
+    if ((cgio = get_cgnsio(cgio_num, 0)) == NULL)
+        return get_error();
+    if (nbytes < 0)
+        return set_error(CGIO_ERR_DATA_SIZE);
+
+    if (cgio->type == CGIO_FILE_ADF || cgio->type == CGIO_FILE_ADF2) {
+        ADF_Get_File_Size(id, &max_bytes, &ierr);
+        if (ierr > 0) return set_error(ierr);
+    }
+#if CG_BUILD_HDF5
+    else if (cgio->type == CGIO_FILE_HDF5) {
+        if (nbytes <= CGIO_DATA_SIZE_SLACK) return CGIO_ERR_NONE;
+        ADFH_Get_Data_Bound(id, &max_bytes, &ierr);
+        if (ierr > 0) return set_error(ierr);
+        if (max_bytes >= 0) max_bytes += CGIO_DATA_SIZE_SLACK;
+    }
+#endif
+    else {
+        return set_error(CGIO_ERR_FILE_TYPE);
+    }
+
+    if (max_bytes >= 0 && nbytes > max_bytes)
+        return set_error(CGIO_ERR_DATA_SIZE);
+    return CGIO_ERR_NONE;
+}
+
 /*=========================================================
  * file operations
  *=========================================================*/
+
+/* Close a database opened by cgio_open_file before it was added to
+   the IO list. */
+static void close_database (int file_type, double rootid)
+{
+    int ierr;
+
+    if (file_type == CGIO_FILE_ADF || file_type == CGIO_FILE_ADF2)
+        ADF_Database_Close(rootid, &ierr);
+#if CG_BUILD_HDF5
+    else if (file_type == CGIO_FILE_HDF5)
+        ADFH_Database_Close(rootid, &ierr);
+#endif
+}
+
+/*---------------------------------------------------------*/
 
 int cgio_open_file (const char *filename, int file_mode,
     int file_type, int *cgio_num)
@@ -830,12 +901,12 @@ int cgio_open_file (const char *filename, int file_mode,
     }
 
     if (num_iolist == 0) {
-        num_iolist = 5;
-        iolist = (cgns_io *) malloc (num_iolist * sizeof(cgns_io));
+        iolist = (cgns_io *) malloc (5 * sizeof(cgns_io));
         if (iolist == NULL) {
-            fprintf(stderr, "malloc failed for IO list\n");
-            exit(1);
+            close_database(file_type, rootid);
+            return set_error(CGIO_ERR_MALLOC);
         }
+        num_iolist = 5;
         for (n = 0; n < num_iolist; n++)
             iolist[n].type = CGIO_FILE_NONE;
     }
@@ -844,12 +915,14 @@ int cgio_open_file (const char *filename, int file_mode,
             break;
     }
     if (n == num_iolist) {
-        num_iolist++;
-        iolist = (cgns_io *) realloc (iolist, num_iolist * sizeof(cgns_io));
-        if (iolist == NULL) {
-            fprintf(stderr, "realloc failed for IO list\n");
-            exit(1);
+        cgns_io *grown = (cgns_io *) realloc (iolist,
+            (num_iolist + 1) * sizeof(cgns_io));
+        if (grown == NULL) {
+            close_database(file_type, rootid);
+            return set_error(CGIO_ERR_MALLOC);
         }
+        iolist = grown;
+        num_iolist++;
     }
     iolist[n].type = file_type;
     iolist[n].mode = file_mode;
@@ -1283,11 +1356,16 @@ int cgio_copy_node (int cgio_num_inp, double id_inp,
         if (ierr > 0) return set_error(ierr);
         ADF_Get_Number_of_Dimensions(id_inp, &ndims, &ierr);
         if (ierr > 0) return set_error(ierr);
+        if (ndims < 0 || ndims > CGIO_MAX_DIMENSIONS)
+            return set_error(CGIO_ERR_DIMENSIONS);
         if (ndims > 0) {
             ADF_Get_Dimension_Values(id_inp, dims, &ierr);
             if (ierr > 0) return set_error(ierr);
 
             data_size = compute_data_size(data_type, ndims, dims);
+            if (data_size < 0 ||
+                cgio_check_data_size(cgio_num_inp, id_inp, data_size))
+                return set_error(CGIO_ERR_DATA_SIZE);
             if (data_size) {
                 data = malloc((size_t)data_size);
                 if (data == NULL) return set_error(CGIO_ERR_MALLOC);
@@ -1307,11 +1385,16 @@ int cgio_copy_node (int cgio_num_inp, double id_inp,
         if (ierr > 0) return set_error(ierr);
         ADFH_Get_Number_of_Dimensions(id_inp, &ndims, &ierr);
         if (ierr > 0) return set_error(ierr);
+        if (ndims < 0 || ndims > CGIO_MAX_DIMENSIONS)
+            return set_error(CGIO_ERR_DIMENSIONS);
         if (ndims > 0) {
             ADFH_Get_Dimension_Values(id_inp, dims, &ierr);
             if (ierr > 0) return set_error(ierr);
 
             data_size = compute_data_size(data_type, ndims, dims);
+            if (data_size < 0 ||
+                cgio_check_data_size(cgio_num_inp, id_inp, data_size))
+                return set_error(CGIO_ERR_DATA_SIZE);
             if (data_size) {
                 data = malloc((size_t)data_size);
                 if (data == NULL) return set_error(CGIO_ERR_MALLOC);
@@ -1356,7 +1439,7 @@ int cgio_copy_node (int cgio_num_inp, double id_inp,
 #endif
     else {
         if (data_size) free(data);
-        set_error(CGIO_ERR_FILE_TYPE);
+        return set_error(CGIO_ERR_FILE_TYPE);
     }
 
     return CGIO_ERR_NONE;
@@ -1433,6 +1516,10 @@ int cgio_link_size (int cgio_num, double id, int *file_len,
         return set_error(CGIO_ERR_FILE_TYPE);
     }
 
+    /* the lengths come from the file and size callers' buffers */
+    if (*file_len < 0 || *file_len > CGIO_MAX_FILE_LENGTH ||
+        *name_len < 0 || *name_len > CGIO_MAX_LINK_LENGTH)
+        return set_error(CGIO_ERR_DATA_SIZE);
     return CGIO_ERR_NONE;
 }
 
@@ -1720,8 +1807,12 @@ int cgio_get_dimensions (int cgio_num, double id,
     if ((cgio = get_cgnsio(cgio_num, 0)) == NULL)
         return get_error();
 
+    /* The rank comes from the file. Callers size dims for at most
+       CGIO_MAX_DIMENSIONS entries, so reject anything larger here. */
     if (cgio->type == CGIO_FILE_ADF || cgio->type == CGIO_FILE_ADF2) {
         ADF_Get_Number_of_Dimensions(id, num_dims, &ierr);
+        if (ierr <= 0 && (*num_dims < 0 || *num_dims > CGIO_MAX_DIMENSIONS))
+            ierr = BAD_NUMBER_OF_DIMENSIONS;
         if (NULL != dims && ierr <= 0 && *num_dims > 0) {
             ADF_Get_Dimension_Values(id, dims, &ierr);
         }
@@ -1730,6 +1821,8 @@ int cgio_get_dimensions (int cgio_num, double id,
 #if CG_BUILD_HDF5
     else if (cgio->type == CGIO_FILE_HDF5) {
         ADFH_Get_Number_of_Dimensions(id, num_dims, &ierr);
+        if (ierr <= 0 && (*num_dims < 0 || *num_dims > CGIO_MAX_DIMENSIONS))
+            ierr = BAD_NUMBER_OF_DIMENSIONS;
         if (NULL != dims && ierr <= 0 && *num_dims > 0) {
             ADFH_Get_Dimension_Values(id, dims, &ierr);
         }
