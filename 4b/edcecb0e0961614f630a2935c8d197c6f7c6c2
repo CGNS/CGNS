@@ -1,0 +1,21 @@
+src/adfh/ADFH.c
+  s_b4e15459d46dae::t_75af7af5718213 1986-2004,2037,2039-2043,2141-2145,2152-2157
+src/tests/test_malformed_io.c
+  s_b4e15459d46dae::t_401173fd5808a0 2008-2047,3171-3172
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "4bedcecb0e0961614f630a2935c8d197c6f7c6c2",
+  "prompts": {},
+  "sessions": {
+    "s_b4e15459d46dae": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5df5ac4f-6ba9-440e-af67-052642b8fc9b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}
