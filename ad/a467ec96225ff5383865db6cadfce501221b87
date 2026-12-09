@@ -1,0 +1,21 @@
+src/cgns_internals.c
+  s_79238a553caa5f::t_9bbd73adda5080 2012-2020,2049,2055-2074,2078-2083
+src/cgnslib.c
+  s_79238a553caa5f::t_f9aa44fee019e9 667-672
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ada467ec96225ff5383865db6cadfce501221b87",
+  "prompts": {},
+  "sessions": {
+    "s_79238a553caa5f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "123755bb-9ea7-4a62-a144-f0942bf7d14f",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}
