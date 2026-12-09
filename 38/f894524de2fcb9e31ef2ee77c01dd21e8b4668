@@ -1,0 +1,28 @@
+src/ptests/test_par_offsets.c
+  s_b4e15459d46dae::t_b3add3433dcde8 1-206
+  s_b4e15459d46dae::t_f85d07d254bc48 207-209
+release_docs/RELEASE.md
+  s_b4e15459d46dae::t_b4d084cc227f0c 91-92
+src/pcgnslib.c
+  s_b4e15459d46dae::t_b7bf966382406c 1212,1242-1254,1274-1275,1287-1288
+src/ptests/CMakeLists.txt
+  s_b4e15459d46dae::t_a68ec6e8a3a883 48,95-97,142
+src/ptests/Makefile.in
+  s_b4e15459d46dae::t_b1283af008b812 31,140-145
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "38f894524de2fcb9e31ef2ee77c01dd21e8b4668",
+  "prompts": {},
+  "sessions": {
+    "s_b4e15459d46dae": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5df5ac4f-6ba9-440e-af67-052642b8fc9b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}
