@@ -10,15 +10,20 @@ name: Dependabot auto-merge
 #     auto-merge would merge as soon as the review requirement was satisfied,
 #     without waiting for CI to finish.
 #
-# `pull_request_target` is used so the token has write access on Dependabot
-# PRs. The PR branch is NEVER checked out and no PR-controlled code is ever
-# executed here; the job only talks to the GitHub API.
+# The trigger is `pull_request`, not `pull_request_target`. For a PR opened by
+# Dependabot, the `permissions:` block below grants the token write access.
+# For a PR from a fork, GitHub gives the token read access only and passes no
+# secrets, so this workflow cannot merge anything there. The PR branch is never
+# checked out; the job only talks to the GitHub API.
+#
+# Secrets: workflows triggered by Dependabot see only Dependabot secrets, so
+# DEPENDABOT_AUTOMERGE_TOKEN (optional) must be a Dependabot secret.
 #
 # Before anything is merged the "Security gate" step below enforces that the PR
 # really is an untampered Dependabot update touching only allowlisted paths.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
@@ -43,11 +48,12 @@ jobs:
     if: >-
       github.repository == 'CGNS/CGNS' &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.actor == 'dependabot[bot]' && github.event.pull_request.draft == false))
+       (github.event.pull_request.user.login == 'dependabot[bot]' &&
+        github.event.pull_request.draft == false))
     env:
-      # Falls back to GITHUB_TOKEN. Set the DEPENDABOT_AUTOMERGE_TOKEN secret to
-      # a PAT/App token if GitHub refuses to let the default token merge PRs
-      # that modify files under .github/workflows/.
+      # Falls back to GITHUB_TOKEN. Set the DEPENDABOT_AUTOMERGE_TOKEN Dependabot
+      # secret to a PAT/App token if GitHub refuses to let the default token
+      # merge PRs that modify files under .github/workflows/.
       GH_TOKEN: ${{ secrets.DEPENDABOT_AUTOMERGE_TOKEN || secrets.GITHUB_TOKEN }}
       REPO: ${{ github.repository }}
       # Name of this job's own check run, excluded when tallying results.
