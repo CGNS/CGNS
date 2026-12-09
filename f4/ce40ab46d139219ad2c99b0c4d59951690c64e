@@ -1,0 +1,19 @@
+src/cgnstools/utilities/cgns_to_aflr3.c
+  s_b4e15459d46dae::t_435a628f29d18e 378,727,731-732
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f4ce40ab46d139219ad2c99b0c4d59951690c64e",
+  "prompts": {},
+  "sessions": {
+    "s_b4e15459d46dae": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5df5ac4f-6ba9-440e-af67-052642b8fc9b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}
