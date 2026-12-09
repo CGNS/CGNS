@@ -1,0 +1,21 @@
+src/cgnstools/utilities/Makefile.unix
+  s_b4e15459d46dae::t_6bd11a030a65a8 77,108,133,142,151,169,264
+src/cgnstools/utilities/Makefile.win
+  s_b4e15459d46dae::t_b35463aa372d5b 74,105,124,134,144,164,276
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "a82a2e7cc3fdacf840c0bbf379f920a1c5630a1f",
+  "prompts": {},
+  "sessions": {
+    "s_b4e15459d46dae": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5df5ac4f-6ba9-440e-af67-052642b8fc9b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}
