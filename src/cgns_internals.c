@@ -10442,6 +10442,46 @@ int cgi_array_general_verify_range(
     return CG_OK;
 }
 
+/* Copy between the range m_rmin..m_rmax of a memory array of rank m_numdim
+ * and dimensions m_dimvals (first index fastest) and a packed buffer that
+ * holds the points of that range in the same order. to_packed nonzero copies
+ * from mem to packed, zero from packed to mem. */
+static void cgi_copy_memory_range(int to_packed, size_t esize,
+    const int m_numdim, const cgsize_t *m_dimvals,
+    const cgsize_t *m_rmin, const cgsize_t *m_rmax,
+    void *mem, void *packed)
+{
+    cgsize_t idx[CGIO_MAX_DIMENSIONS];
+    size_t mstride[CGIO_MAX_DIMENSIONS];
+    size_t run, offset;
+    char *p = (char *)packed;
+    int n;
+
+    mstride[0] = esize;
+    for (n = 1; n < m_numdim; n++)
+        mstride[n] = mstride[n-1] * (size_t)m_dimvals[n-1];
+    for (n = 0; n < m_numdim; n++)
+        idx[n] = m_rmin[n];
+    run = (size_t)(m_rmax[0] - m_rmin[0] + 1) * esize;
+
+    for (;;) {
+        offset = 0;
+        for (n = 0; n < m_numdim; n++)
+            offset += (size_t)(idx[n] - 1) * mstride[n];
+        if (to_packed)
+            memcpy(p, (char *)mem + offset, run);
+        else
+            memcpy((char *)mem + offset, p, run);
+        p += run;
+         /* advance the indices of dimensions 1 and up */
+        for (n = 1; n < m_numdim; n++) {
+            if (++idx[n] <= m_rmax[n]) break;
+            idx[n] = m_rmin[n];
+        }
+        if (n >= m_numdim) break;
+    }
+}
+
 /* s_ prefix is file space, m_ prefix is memory space */
 int cgi_array_general_read(
     const cgns_array *array,            /* [I] array to read */
@@ -10494,14 +10534,11 @@ int cgi_array_general_read(
         }
     }
     else if (cg->filetype == CGIO_FILE_ADF2 || cg->filetype == CGIO_FILE_ADF) {
-         /* need to read into temp array to convert data */
-         /* only able to convert for full range in memory */
-        if (!m_access_full_range) {
-            cgi_error("Reading to partial range in memory with data conversion "
-                      "is not supported in ADF file format");
-            return CG_ERROR;
-        }
-        void *conv_data;
+         /* ADF does not convert: read the points in the file type into a
+            packed buffer, convert them, and if only part of the memory
+            array is read, copy them into that part */
+        void *conv_data, *packed = NULL;
+        cgsize_t p_dimval = numpt, p_rmin = 1;
         conv_data = malloc(((size_t)numpt)*size_of(array->data_type));
         if (conv_data == NULL) {
             cgi_error("Error allocating conv_data");
@@ -10517,14 +10554,31 @@ int cgi_array_general_read(
         else {
             if (cgio_read_data_type(cg->cgio, array->id, s_rmin, s_rmax, stride,
                                     array->data_type,
-                                    m_numdim, m_dimvals, m_rmin, m_rmax, stride, conv_data)) {
+                                    1, &p_dimval, &p_rmin, &p_dimval, stride,
+                                    conv_data)) {
                 free(conv_data);
                 cg_io_error("cgio_read_data_type");
-               return CG_ERROR;
+                return CG_ERROR;
             }
         }
-        ier = cgi_convert_data(numpt, s_type, conv_data, m_type, data);
+        if (!m_access_full_range) {
+            packed = malloc(((size_t)numpt)*size_of(cgi_adf_datatype(m_type)));
+            if (packed == NULL) {
+                free(conv_data);
+                cgi_error("Error allocating conv_data");
+                return CG_ERROR;
+            }
+        }
+        ier = cgi_convert_data(numpt, s_type, conv_data, m_type,
+                               packed ? packed : data);
         free(conv_data);
+        if (packed) {
+            if (!ier)
+                cgi_copy_memory_range(0, size_of(cgi_adf_datatype(m_type)),
+                                      m_numdim, m_dimvals, m_rmin, m_rmax,
+                                      data, packed);
+            free(packed);
+        }
         if (ier) return CG_ERROR;
     }
     else {
@@ -10684,24 +10738,34 @@ int cgi_array_general_write(
         }
     }
     else if (cg->filetype == CGIO_FILE_ADF2 || cg->filetype == CGIO_FILE_ADF) {
-         /* need to write into temp array to convert data */
-         /* only able to convert for full range in memory */
+         /* ADF does not convert: if only part of the memory array is
+            written, copy that part into a packed buffer, then convert the
+            points to the file type and write them */
+        void *conv_data, *packed = NULL;
+        cgsize_t p_dimval = numpt, p_rmin = 1;
         if (!m_access_full_range) {
-            cgi_error("Writing from partial range in memory with data "
-                      "conversion is not supported in ADF file format");
-            return CG_ERROR;
+            packed = malloc(((size_t)numpt)*size_of(cgi_adf_datatype(m_type)));
+            if (packed == NULL) {
+                cgi_error("Error allocating conv_data");
+                return CG_ERROR;
+            }
+            cgi_copy_memory_range(1, size_of(cgi_adf_datatype(m_type)),
+                                  m_numdim, m_dimvals, m_rmin, m_rmax,
+                                  (void *)data, packed);
         }
-        void *conv_data;
         conv_data = malloc(((size_t)numpt)*size_of(array->data_type));
         if (conv_data == NULL) {
+            free(packed);
             cgi_error("Error allocating conv_data");
             return CG_ERROR;
         }
-        if (cgi_convert_data(numpt, m_type, data, s_type, conv_data))
-          {
-              free(conv_data);
-              return CG_ERROR;
-          }
+        ier = cgi_convert_data(numpt, m_type, packed ? packed : data,
+                               s_type, conv_data);
+        free(packed);
+        if (ier) {
+            free(conv_data);
+            return CG_ERROR;
+        }
         if (access_full_range) {
             if (cgio_write_all_data(cg->cgio, array->id, conv_data)) {
                 free(conv_data);
@@ -10711,7 +10775,7 @@ int cgi_array_general_write(
         }
         else {
             if (cgio_write_data(cg->cgio, array->id, s_rmin, s_rmax, stride,
-                                m_numdim, m_dimvals, m_rmin, m_rmax, stride,
+                                1, &p_dimval, &p_rmin, &p_dimval, stride,
                                 conv_data)) {
                 free(conv_data);
                 cg_io_error("cgio_write_data");
