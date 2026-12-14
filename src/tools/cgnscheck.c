@@ -2591,7 +2591,8 @@ static void check_coordinates (int ng)
 {
     char name[33];
     int ierr, n, rind[6];
-    cgsize_t np, dimensions, rmin[3], rmax[3];
+    /* cg_array_info() returns one value per dimension of the array */
+    cgsize_t np, dimensions[CGIO_MAX_DIMENSIONS], rmin[3], rmax[3];
     int nc, ncoords, mask, rank, coordset[4];
     int *punits, units[9], dataclass;
     float *coord, cmin, cmax;
@@ -2665,7 +2666,7 @@ static void check_coordinates (int ng)
         coordset[n] = 0;
 
     for (nc = 1; nc <= ncoords; nc++) {
-        if (cg_array_info (nc, name, &datatype, &rank, &dimensions))
+        if (cg_array_info (nc, name, &datatype, &rank, dimensions))
             error_exit("cg_array_info");
         if (cg_array_read_as (nc, CGNS_ENUMV(RealSingle), coord))
             error_exit("cg_array_read");
@@ -3042,6 +3043,37 @@ static void check_unstruct_interface (ZONE *z, CGNS_ENUMT(PointSetType_t) ptype,
 
 /*-----------------------------------------------------------------------*/
 
+/* number of points in a range: Begin and End are opposing corners in
+   either order.  Uses the library's own rule. */
+
+static cgsize_t range_size(int dim, const cgsize_t *range)
+{
+    cgsize_t np;
+
+    if (cgi_range_size(dim, range, &np)) {
+        error ("%s", cg_get_error());
+        return 0;
+    }
+    return np;
+}
+
+/* SIDS allows a PointRange with End before Begin but deprecates it */
+
+static void warn_reversed_range (int dim, const cgsize_t *range)
+{
+    int n;
+
+    for (n = 0; n < dim; n++) {
+        if (range[n] > range[n+dim]) {
+            warning (1, "PointRange lists End before Begin - "
+                "reversed ranges are deprecated");
+            return;
+        }
+    }
+}
+
+/*-----------------------------------------------------------------------*/
+
 static cgsize_t check_interface (ZONE *z, CGNS_ENUMT(PointSetType_t) ptype,
     CGNS_ENUMT(GridLocation_t) location, cgsize_t npts, cgsize_t *pts, int bndry)
 {
@@ -3312,14 +3344,8 @@ static void check_BCdata (CGNS_ENUMT(BCType_t) bctype, int dirichlet, int neuman
                 fatal_error("malloc failed for BCDataSet points\n");
             if (cg_ptset_read (pts)) error_exit("cg_ptset_read");
             if (ptype == CGNS_ENUMV(PointRange) ||
-                ptype == CGNS_ENUMV(ElementRange)) {
-                for (n = 0; n < z->idim; n++) {
-                    if (pts[n] > pts[n+z->idim]) {
-                        warning (1, "start value > end value for range");
-                        break;
-                    }
-                }
-            }
+                ptype == CGNS_ENUMV(ElementRange))
+                warn_reversed_range (z->idim, pts);
             size = check_interface (z, ptype, location, npnts, pts,
                 location != CGNS_ENUMV(CellCenter));
             free (pts);
@@ -3557,14 +3583,8 @@ static void check_BC (int nb, int parclass, int *parunits)
 
     puts ("    checking BC interface");
     fflush (stdout);
-    if (ptype == CGNS_ENUMV(PointRange) || ptype == CGNS_ENUMV(ElementRange)) {
-        for (n = 0; n < z->idim; n++) {
-            if (pts[n] > pts[n+z->idim]) {
-                warning (1, "start value > end value for range");
-                break;
-            }
-        }
-    }
+    if (ptype == CGNS_ENUMV(PointRange) || ptype == CGNS_ENUMV(ElementRange))
+        warn_reversed_range (z->idim, pts);
     npts = check_interface (z, ptype, location, npts, pts,
         location != CGNS_ENUMV(CellCenter));
     free (pts);
@@ -3739,12 +3759,8 @@ static void check_1to1 (int nzc, int nc)
         puts ("]");
     }
 
-    for (n = 0; n < z->idim; n++) {
-        if (range[n] > range[n+z->idim]) {
-            warning (1, "start value > end value for range");
-            break;
-        }
-    }
+    /* not the donor range: it follows the transform and may run backwards */
+    warn_reversed_range (z->idim, range);
     puts ("    checking 1to1 interface");
     fflush (stdout);
     check_interface (z, CGNS_ENUMV(PointRange), CGNS_ENUMV(Vertex), 2, range, 1);
@@ -4132,6 +4148,8 @@ static void check_conn (int nzc, int nc)
 
         puts ("    checking connectivity interface");
         fflush (stdout);
+        if (ptype == CGNS_ENUMV(PointRange))
+            warn_reversed_range (z->idim, pts);
         check_interface (z, ptype, location, npts, pts, ctype != CGNS_ENUMV(Overset));
         free (pts);
 
@@ -4295,6 +4313,8 @@ static void check_hole (int nzc, int nh)
         for (np = 0, n = 1; n <= nptsets; n++) {
             printf ("    checking point set %d interface\n", n);
             fflush (stdout);
+            if (ptype == CGNS_ENUMV(PointRange))
+                warn_reversed_range (z->idim, &pnts[np]);
             check_interface (z, ptype, location, npts, &pnts[np], CellDim);
             np += npts * z->idim;
         }
@@ -4560,6 +4580,46 @@ static void check_rigid_motion (int nr)
 
 /*-----------------------------------------------------------------------*/
 
+/* SIDS DataSize() of FlowSolution_t or DiscreteData_t data given with a
+   PointList or PointRange: ListLength(), checking the points against the
+   zone at the grid location */
+
+static cgsize_t ptset_data_size (ZONE *z, CGNS_ENUMT(PointSetType_t) ptype,
+    cgsize_t npnts, CGNS_ENUMT(GridLocation_t) location, int is_sol, int nn)
+{
+    cgsize_t *pnts, datasize;
+
+    if (verbose)
+        printf ("    Point Set Type=%s\n    Number Points=%" PRIdCGSIZE "\n",
+            cg_PointSetTypeName(ptype), npnts);
+    if (ptype != CGNS_ENUMV(PointRange) && ptype != CGNS_ENUMV(PointList)) {
+        error ("point set type not PointList or PointRange");
+        return 0;
+    }
+    if ((ptype == CGNS_ENUMV(PointRange) && npnts != 2) || npnts < 1) {
+        error ("invalid number of points for %s", cg_PointSetTypeName(ptype));
+        return 0;
+    }
+    pnts = (cgsize_t *)malloc(((size_t)(npnts * z->idim)) * sizeof(cgsize_t));
+    if (pnts == NULL)
+        fatal_error("ptset_data_size:malloc failed for points\n");
+    if (is_sol) {
+        if (cg_sol_ptset_read (cgnsfn, cgnsbase, cgnszone, nn, pnts))
+            error_exit("cg_sol_ptset_read");
+    }
+    else {
+        if (cg_discrete_ptset_read (cgnsfn, cgnsbase, cgnszone, nn, pnts))
+            error_exit("cg_discrete_ptset_read");
+    }
+    if (ptype == CGNS_ENUMV(PointRange))
+        warn_reversed_range (z->idim, pnts);
+    datasize = check_interface (z, ptype, location, npnts, pnts, 0);
+    free (pnts);
+    return datasize;
+}
+
+/*-----------------------------------------------------------------------*/
+
 static void check_discrete (int ndis)
 {
     char name[33];
@@ -4569,6 +4629,8 @@ static void check_discrete (int ndis)
     int *punits, units[9], dataclass;
     CGNS_ENUMT(DataType_t) datatype;
     CGNS_ENUMT(GridLocation_t) location;
+    CGNS_ENUMT(PointSetType_t) ptype;
+    cgsize_t npnts;
     ZONE *z = &Zones[cgnszone-1];
 
     if (cg_discrete_read (cgnsfn, cgnsbase, cgnszone, ndis, name))
@@ -4637,7 +4699,12 @@ static void check_discrete (int ndis)
 
     /* get discrete data */
 
-    datasize = get_data_size (z, location, rind);
+    if (cg_discrete_ptset_info (cgnsfn, cgnsbase, cgnszone, ndis,
+            &ptype, &npnts)) error_exit("cg_discrete_ptset_info");
+    if (ptype != CGNS_ENUMV(PointSetTypeNull))
+        datasize = ptset_data_size (z, ptype, npnts, location, 0, ndis);
+    else
+        datasize = get_data_size (z, location, rind);
 
     if (cg_narrays (&nd)) error_exit("cg_narrays");
     if (nd == 0)
@@ -4650,8 +4717,8 @@ static void check_discrete (int ndis)
         fflush (stdout);
         for (size = 1, id = 0; id < ndim; id++)
             size *= dims[id];
-        if (ndim != z->idim || size < 1 ||
-            (datasize && size != datasize))
+        if (ndim != (ptype != CGNS_ENUMV(PointSetTypeNull) ? 1 : z->idim) ||
+            size < 1 || (datasize && size != datasize))
             error ("bad dimension values");
         check_quantity (n, name, dataclass, punits, -1, 6);
     }
@@ -4670,6 +4737,8 @@ static void check_solution (int ns)
     int *punits, units[9], dataclass;
     CGNS_ENUMT(DataType_t) datatype;
     CGNS_ENUMT(GridLocation_t) location;
+    CGNS_ENUMT(PointSetType_t) ptype;
+    cgsize_t npnts;
     ZONE *z = &Zones[cgnszone-1];
 
     if (cg_sol_info (cgnsfn, cgnsbase, cgnszone, ns, name, &location))
@@ -4744,7 +4813,12 @@ static void check_solution (int ns)
 
     /* get solution data size */
 
-    datasize = get_data_size (z, location, rind);
+    if (cg_sol_ptset_info (cgnsfn, cgnsbase, cgnszone, ns, &ptype, &npnts))
+        error_exit("cg_sol_ptset_info");
+    if (ptype != CGNS_ENUMV(PointSetTypeNull))
+        datasize = ptset_data_size (z, ptype, npnts, location, 1, ns);
+    else
+        datasize = get_data_size (z, location, rind);
 
     /* read solution data as arrays to get size */
 
@@ -4760,8 +4834,8 @@ static void check_solution (int ns)
         fflush (stdout);
         for (size = 1, id = 0; id < ndim; id++)
             size *= dims[id];
-        if (ndim != z->idim || size < 1 ||
-            (datasize && size != datasize))
+        if (ndim != (ptype != CGNS_ENUMV(PointSetTypeNull) ? 1 : z->idim) ||
+            size < 1 || (datasize && size != datasize))
             error ("bad dimension values");
         check_quantity (n, name, dataclass, punits, 1, 6);
     }
@@ -4777,7 +4851,7 @@ static cgsize_t subreg_size(int dim, int isBC, char *subname)
 {
     char name[33], *p;
     char_66 dname;
-    int n, nbc, ni, nc, nzc, nn, ns, nsets, trans[3];
+    int n, nbc, nc, nzc, ns, nsets, trans[3];
     cgsize_t npnts, dnpnts, nsize, range[6], drange[6];
     CGNS_ENUMT(BCType_t) bctype;
     CGNS_ENUMT(PointSetType_t) ptype, dptype;
@@ -4798,9 +4872,7 @@ static cgsize_t subreg_size(int dim, int isBC, char *subname)
                     if (cg_boco_read(cgnsfn, cgnsbase, cgnszone,
                             n, range, NULL))
                         error_exit("cg_boco_read");
-                    npnts = 1;
-                    for (ni = 0; ni < dim; ni++)
-                        npnts *= (range[ni+dim] - range[ni] + 1);
+                    npnts = range_size(dim, range);
                 }
                 else if (ptype != CGNS_ENUMV(PointList)) {
                     error("BC for subregion not PointList/Range");
@@ -4853,12 +4925,8 @@ static cgsize_t subreg_size(int dim, int isBC, char *subname)
         if (cg_1to1_read(cgnsfn, cgnsbase, cgnszone, n, name,
                 dname, range, drange, trans))
             error_exit("cg_1to1_read");
-        if (0 == strcmp(p, name)) {
-            npnts = 1;
-            for (ni = 0; ni < dim; ni++)
-                npnts *= (range[ni+dim] - range[ni] + 1);
-            return npnts;
-        }
+        if (0 == strcmp(p, name))
+            return range_size(dim, range);
     }
 
     /* check general connections */
@@ -4874,9 +4942,7 @@ static cgsize_t subreg_size(int dim, int isBC, char *subname)
             if (ptype == CGNS_ENUMV(PointRange) && npnts == 2) {
                 if (cg_conn_read_short(cgnsfn, cgnsbase, cgnszone, n, range))
                     error_exit("cg_conn_read_short");
-                npnts = 1;
-                for (ni = 0; ni < dim; ni++)
-                    npnts *= (range[ni+dim] - range[ni] + 1);
+                npnts = range_size(dim, range);
             }
             else if (ptype != CGNS_ENUMV(PointList)) {
                 error("connection for subregion not PointList/Range");
@@ -4903,14 +4969,16 @@ static cgsize_t subreg_size(int dim, int isBC, char *subname)
                     fatal_error("subreg_size:malloc failed for hole data\n");
                 if (cg_hole_read(cgnsfn, cgnsbase, cgnszone, n, pnts))
                     error_exit("cg_hole_read");
-                npnts = 1;
-                nn = 0;
+             /* the ranges of a hole are counted separately */
+                npnts = 0;
                 for (ns = 0; ns < nsets; ns++) {
-                    for (ni = 0; ni < dim; ni++) {
-                        npnts *= (range[nn+dim] - range[nn] + 1);
-                        nn++;
+                    cgsize_t np = range_size(dim, &pnts[2*dim*ns]);
+                    if (np > CG_SIZE_MAX - npnts) {
+                        error("hole size exceeds the largest cgsize_t");
+                        npnts = 0;
+                        break;
                     }
-                    nn += dim;
+                    npnts += np;
                 }
                 free(pnts);
             }
@@ -5051,6 +5119,8 @@ static void check_subreg (int ns)
                     printf (",%" PRIdCGSIZE ":%" PRIdCGSIZE, pnts[n], pnts[n+z->idim]);
                 puts ("]");
             }
+            if (ptype == CGNS_ENUMV(PointRange))
+                warn_reversed_range (z->idim, pnts);
             datasize = check_interface (z, ptype, location, npnts, pnts, 0);
             free(pnts);
         }
@@ -6318,7 +6388,8 @@ static void check_particle_solution (int ns)
              datasize = npnts;
           }
           else { // ptset_type == PointRange
-             datasize = pnts[1] - pnts[0] + 1;
+             warn_reversed_range (1, pnts);
+             datasize = range_size (1, pnts);
           }
 
           free(pnts);
@@ -6911,6 +6982,162 @@ void check_node_names(void)
 
 /*=======================================================================*/
 
+/*=======================================================================*/
+/* Before 5.0 the library sized a PointRange with End before Begin by the
+   signed End - Begin + 1 and wrote arrays of that size.  The reader now
+   rejects them, so cg_open fails at the first one.  This walks the file
+   with cgio and lists all of them. */
+
+#define SCAN_MAX_DEPTH 32
+#define SCAN_MAX_NODES 1000000
+
+static int scan_nodes, scan_found;
+
+static double *scan_children (int cgio, double id, int *nchild)
+{
+    double *ids;
+    int n;
+
+    *nchild = 0;
+    if (cgio_number_children (cgio, id, &n) || n < 1) return NULL;
+    ids = (double *) malloc ((size_t)n * sizeof(double));
+    if (ids == NULL) fatal_error("malloc failed for child nodes\n");
+    if (cgio_children_ids (cgio, id, 1, n, nchild, ids)) {
+        free (ids);
+        *nchild = 0;
+        return NULL;
+    }
+    return ids;
+}
+
+/* sizes of a PointRange node by the SIDS rule and by the old one;
+   returns 0 if the node is not a readable range */
+
+static int scan_range (int cgio, double id, cgsize_t *sids, cgsize_t *old)
+{
+    char type[CGIO_MAX_DATATYPE_LENGTH+1];
+    cgsize_t dims[CGIO_MAX_DIMENSIONS];
+    cglong_t corner[6], total = 1, signed_total = 1;
+    int n, ndim, rdim;
+
+    if (cgio_get_data_type (cgio, id, type) ||
+        cgio_get_dimensions (cgio, id, &ndim, dims)) return 0;
+    if (ndim != 2 || dims[1] != 2 || dims[0] < 1 || dims[0] > 3) return 0;
+    rdim = (int)dims[0];
+    if (0 == strcmp (type, "I8")) {
+        if (cgio_read_all_data_type (cgio, id, "I8", corner)) return 0;
+    }
+    else if (0 == strcmp (type, "I4")) {
+        int icorner[6];
+        if (cgio_read_all_data_type (cgio, id, "I4", icorner)) return 0;
+        for (n = 0; n < 2 * rdim; n++) corner[n] = icorner[n];
+    }
+    else
+        return 0;
+    for (n = 0; n < rdim; n++) {
+        cgsize_t range[2], extent;
+        if (corner[n] < -CG_SIZE_MAX || corner[n] > CG_SIZE_MAX ||
+            corner[n+rdim] < -CG_SIZE_MAX || corner[n+rdim] > CG_SIZE_MAX)
+            return 0;
+        range[0] = (cgsize_t)corner[n];
+        range[1] = (cgsize_t)corner[n+rdim];
+        if (cgi_range_size (1, range, &extent) ||
+            total > CG_SIZE_MAX / extent) return 0;
+        total *= extent;
+        signed_total *= range[1] >= range[0] ? extent : 2 - extent;
+    }
+    *sids = (cgsize_t)total;
+    *old = (cgsize_t)signed_total;
+    return 1;
+}
+
+/* report the arrays under pid that hold the old size */
+
+static void scan_arrays (int cgio, double pid, const char *path,
+                         cgsize_t sids, cgsize_t old)
+{
+    char name[CGIO_MAX_NAME_LENGTH+1], label[CGIO_MAX_LABEL_LENGTH+1];
+    char child[1024];
+    cgsize_t dims[CGIO_MAX_DIMENSIONS];
+    double *ids, id;
+    int n, nchild, ndim;
+
+    ids = scan_children (cgio, pid, &nchild);
+    for (n = 0; n < nchild; n++) {
+        if (cgio_get_name (cgio, ids[n], name) ||
+            cgio_get_label (cgio, ids[n], label)) continue;
+        snprintf (child, sizeof(child), "%s/%s", path, name);
+        if (0 == strcmp (label, "DataArray_t") ||
+            0 == strcmp (name, "InwardNormalList")) {
+            if (cgio_get_dimensions (cgio, ids[n], &ndim, dims) == 0 &&
+                ndim >= 1 && dims[ndim-1] == old) {
+                printf ("  %s holds %" PRIdCGSIZE " values, its PointRange "
+                    "covers %" PRIdCGSIZE "\n", child, old, sids);
+                scan_found++;
+            }
+        }
+        else if (0 == strcmp (label, "BCData_t") ||
+                 (0 == strcmp (label, "BCDataSet_t") &&
+                  cgio_get_node_id (cgio, ids[n], "PointRange", &id) &&
+                  cgio_get_node_id (cgio, ids[n], "PointList", &id))) {
+            /* a BCDataSet_t without its own points uses the BC's */
+            scan_arrays (cgio, ids[n], child, sids, old);
+        }
+    }
+    free (ids);
+}
+
+static void scan_node (int cgio, double id, const char *path, int depth)
+{
+    char name[CGIO_MAX_NAME_LENGTH+1], label[CGIO_MAX_LABEL_LENGTH+1];
+    char child[1024];
+    cgsize_t sids, old;
+    double *ids;
+    int n, nchild;
+
+    if (depth > SCAN_MAX_DEPTH || ++scan_nodes > SCAN_MAX_NODES) return;
+    ids = scan_children (cgio, id, &nchild);
+    for (n = 0; n < nchild; n++) {
+        if (cgio_get_name (cgio, ids[n], name) ||
+            cgio_get_label (cgio, ids[n], label)) continue;
+        if (0 == strcmp (name, "PointRange") &&
+            0 == strcmp (label, "IndexRange_t")) {
+            if (scan_range (cgio, ids[n], &sids, &old) &&
+                old > 0 && old != sids)
+                scan_arrays (cgio, id, path, sids, old);
+            continue;
+        }
+        snprintf (child, sizeof(child), "%s/%s", path, name);
+        scan_node (cgio, ids[n], child, depth + 1);
+    }
+    free (ids);
+}
+
+/* called when cg_open has failed */
+
+static void report_old_rule_sizes (const char *filename)
+{
+    int cgio;
+    double rootid;
+
+    if (cgio_open_file (filename, CGIO_MODE_READ, CGIO_FILE_NONE, &cgio))
+        return;
+    if (cgio_get_root_id (cgio, &rootid) == 0) {
+        puts ("arrays sized by the rule CGNS used before 5.0 for a "
+              "PointRange with End before Begin:");
+        scan_nodes = scan_found = 0;
+        scan_node (cgio, rootid, "", 0);
+        if (scan_found)
+            puts ("these are no longer read and have to be rewritten "
+                  "from the source data");
+        else
+            puts ("  none found");
+    }
+    cgio_close_file (cgio);
+}
+
+/*=======================================================================*/
+
 int main (int argc, char *argv[])
 {
     char *cgnsfile;
@@ -6956,7 +7183,14 @@ int main (int argc, char *argv[])
 
     printf ("reading CGNS file %s\n", cgnsfile);
     fflush (stdout);
-    if (cg_open (cgnsfile, CG_MODE_READ, &cgnsfn)) error_exit("cg_open");
+    if (cg_open (cgnsfile, CG_MODE_READ, &cgnsfn)) {
+        /* keep the message: the scan below resets it */
+        char *msg = strdup (cg_get_error());
+        printf ("CGNSlib ERROR:cg_open:%s\n", msg ? msg : "");
+        free (msg);
+        report_old_rule_sizes (cgnsfile);
+        exit (1);
+    }
 
     /* get version */
 
