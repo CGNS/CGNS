@@ -639,8 +639,8 @@ int cgi_open(const char *filename, int mode, int open_parallel, int *fn)
 
  error:
     /* The open failed, so the caller will not close this file.  Release it
-       here, so the file can be removed or rewritten while the program runs;
-       whatever was read of the tree is left allocated, as before. */
+       here, so the file can be removed or rewritten while the program runs.
+       What was read of the tree stays allocated. */
     cgio_close_file(cg->cgio);
     n_open--;
     cg->mode = CG_MODE_CLOSED;
@@ -3627,6 +3627,9 @@ int cg_discrete_ptset_read(int fn, int B, int Z, int D, cgsize_t *pnts)
  * \param[out] D             Discrete data index number, where 1 ≤ D ≤ ndiscrete.
  * \return \ier
  *
+ * \note For a `PointRange`, \p pnts holds the Begin and End corners of the range, in either
+ *       order: the range covers |End - Begin| + 1 indices in each direction. A range that
+ *       lists End before Begin is deprecated (SIDS).
  */
 int cg_discrete_ptset_write(int fn, int B, int Z,
     const char *discrete_name, CGNS_ENUMT(GridLocation_t) location,
@@ -8372,6 +8375,9 @@ int cg_sol_ptset_read(int fn, int B, int Z, int S, cgsize_t *pnts)
  * \param[out] S          \SOL_S
  * \return \ier
  *
+ * \note For a `PointRange`, \p pnts holds the Begin and End corners of the range, in either
+ *       order: the range covers |End - Begin| + 1 indices in each direction. A range that
+ *       lists End before Begin is deprecated (SIDS).
  */
 int cg_sol_ptset_write(int fn, int B, int Z, const char *solname,
     CGNS_ENUMT(GridLocation_t) location,
@@ -9179,6 +9185,9 @@ static cgns_subreg *cg_subreg_write(int fn, int B, int Z, const char *name,
  * \param[out] S          ZoneSubRegion index number, where 1 ≤ S ≤ nsubregs.
  * \return \ier
  *
+ * \note For a `PointRange`, \p pnts holds the Begin and End corners of the range, in either
+ *       order: the range covers |End - Begin| + 1 indices in each direction. A range that
+ *       lists End before Begin is deprecated (SIDS).
  */
 int cg_subreg_ptset_write(int fn, int B, int Z, const char *regname,
                           int dimension, CGNS_ENUMT(GridLocation_t) location,
@@ -9737,6 +9746,9 @@ int cg_hole_id(int fn, int B, int Z, int J, double *hole_id)
  * \param[out] J          Overset hole index number, where 1 ≤ J ≤ nholes.
  * \return \ier
  *
+ * \note For a `PointRange`, \p pnts holds the Begin and End corners of the range, in either
+ *       order: the range covers |End - Begin| + 1 indices in each direction. A range that
+ *       lists End before Begin is deprecated (SIDS).
  */
 int cg_hole_write(int fn, int B, int Z, const char * holename,
           CGNS_ENUMT(GridLocation_t) location,
@@ -10200,6 +10212,9 @@ int cg_conn_id(int fn, int B, int Z, int J, double *conn_id)
  * \param[out] J                Interface index number, where 1 ≤ J ≤ nconns.
  * \return \ier
  *
+ * \note For a `PointRange`, \p pnts holds the Begin and End corners of the range, in either
+ *       order: the range covers |End - Begin| + 1 indices in each direction. A range that
+ *       lists End before Begin is deprecated (SIDS).
  */
 int cg_conn_write(int fn, int B, int Z,  const char * connectname,
           CGNS_ENUMT(GridLocation_t) location,
@@ -11247,6 +11262,9 @@ int cg_boco_gridlocation_read(int fn, int B, int Z,
  * \param[out] BC         \BC
  * \return \ier
  *
+ * \note For a `PointRange`, \p pnts holds the Begin and End corners of the range, in either
+ *       order: the range covers |End - Begin| + 1 indices in each direction. A range that
+ *       lists End before Begin is deprecated (SIDS).
  */
 int cg_boco_write(int fn, int B, int Z, const char * boconame,
           CGNS_ENUMT(BCType_t) bocotype,
@@ -15011,6 +15029,9 @@ int cg_particle_sol_ptset_read(int fn, int B, int P, int S, cgsize_t *pnts)
 * \param[out] S         \SOL_S
 * \return \ier
 *
+* \note For a `PointRange`, \p pnts holds the Begin and End corners of the range, in either
+*       order: the range covers |End - Begin| + 1 indices in each direction. A range that
+*       lists End before Begin is deprecated (SIDS).
 */
 int cg_particle_sol_ptset_write(int fn, int B, int P, const char *solname,
    CGNS_ENUMT(PointSetType_t) ptset_type, cgsize_t npnts,
@@ -19977,6 +19998,9 @@ int cg_ptset_read(cgsize_t *pnts)
  *
  * \return \ier
  *
+ * \note For a `PointRange`, \p pnts holds the Begin and End corners of the range, in either
+ *       order: the range covers |End - Begin| + 1 indices in each direction. A range that
+ *       lists End before Begin is deprecated (SIDS).
  */
 int cg_ptset_write(CGNS_ENUMT(PointSetType_t) ptset_type, cgsize_t npnts,
            const cgsize_t * pnts)
@@ -20034,7 +20058,6 @@ int cg_ptset_write(CGNS_ENUMT(PointSetType_t) ptset_type, cgsize_t npnts,
     ptset->type = ptset_type;
     ptset->npts = npnts;
     ptset->size_of_patch = size_of_patch;
-    ptset->legacy_size = 0;
 
     /* initialize the following to default values */
     ptset->id = 0;
