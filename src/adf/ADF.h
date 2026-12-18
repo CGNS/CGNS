@@ -185,6 +185,11 @@ EXTERN	void	ADF_Get_Name(
 			char *name,
 			int *error_return ) ;
 
+EXTERN	void	ADF_Get_File_Size(
+			const double ID,
+			cglong_t *file_size,
+			int *error_return ) ;
+
 EXTERN	void	ADF_Get_Node_ID(
 			const double PID,
 			const char *name,

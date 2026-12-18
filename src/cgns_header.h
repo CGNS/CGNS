@@ -71,8 +71,14 @@ typedef int cgint3_t[3];
   if (local_mode == CG_MODE_WRITE) {\
     for (n=0; n<parent->nchild && strcmp(parent->child[n].name,given_name);n++);\
     if (n==parent->nchild) {\
-      if (parent->nchild==0) parent->child = CGNS_NEW(child_type, 1);\
-      else parent->child = CGNS_RENEW(child_type,parent->nchild+1, parent->child);\
+      child_type *grown_ = parent->nchild == 0 ?\
+          CGNS_NEW(child_type, 1) :\
+          CGNS_RENEW(child_type, parent->nchild+1, parent->child);\
+      if (grown_ == NULL) {\
+        (*ier) = CG_ERROR;\
+        return CG_OK;\
+      }\
+      parent->child = grown_;\
       child = &parent->child[parent->nchild];\
       parent->nchild++;\
     } else {\
@@ -97,7 +103,13 @@ typedef int cgint3_t[3];
 #define ADDRESS4SINGLE(parent_type, child, child_type, size) {\
   parent_type *parent = (parent_type *)posit->posit;\
   if (local_mode==CG_MODE_WRITE) {\
-    if (parent->child==0) parent->child = CGNS_NEW(child_type, size);\
+    if (parent->child==0) {\
+      parent->child = CGNS_NEW(child_type, size);\
+      if (parent->child == NULL) {\
+        (*ier) = CG_ERROR;\
+        return CG_OK;\
+      }\
+    }\
     else {\
       if (cg->mode == CG_MODE_WRITE) error1=1;\
       else parent_id = parent->id;\
@@ -115,8 +127,12 @@ typedef int cgint3_t[3];
  *      Macros, moved from cgnslib.h                                     *
 \* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define CGNS_NEW(type,size)  (type *)cgi_malloc((size_t)(size),sizeof(type))
-#define CGNS_RENEW(type,size,old) (type *)cgi_realloc(old,(size_t)(size)*sizeof(type))
+/* CGNS_NEW returns zeroed memory. Both macros return NULL, with the
+   error message set, when the allocation fails or the count is
+   negative; CGNS_RENEW then leaves the old block allocated, so assign
+   its result through a temporary. */
+#define CGNS_NEW(type,size)  (type *)cgi_malloc_count((cglong_t)(size),sizeof(type))
+#define CGNS_RENEW(type,size,old) (type *)cgi_realloc_count(old,(cglong_t)(size),sizeof(type))
 #define CGNS_FREE(data) free(data)
 
 #define INVALID_ENUM(E,EMAX) ((int)(E)<0 || (int)(E)>=(EMAX))
@@ -1100,6 +1116,16 @@ int cgi_open(const char *filename, int mode, int open_parallel, int *fn);
 
 CGNSDLL void *cgi_malloc(size_t cnt,size_t size);
 CGNSDLL void *cgi_realloc(void *old,size_t bytes);
+CGNSDLL void *cgi_malloc_count(cglong_t cnt, size_t size);
+CGNSDLL void *cgi_realloc_count(void *old, cglong_t cnt, size_t size);
+CGNSDLL int cgi_mul_size(size_t a, size_t b, size_t *prod);
+CGNSDLL int cgi_dims_count(int ndim, const cgsize_t *dims, cgsize_t *count);
+CGNSDLL int cgi_check_node_data_size(double node_id, const char *data_type,
+                                     cgsize_t count);
+#ifdef CG_TEST_ALLOC_FAILURE
+CGNSDLL void cgi_test_fail_alloc(long after, long count);
+CGNSDLL long cgi_test_alloc_count(void);
+#endif
 
 /* retrieve addresses of nodes who may have children */
 CGNSDLL cgns_file      *cgi_get_file (int file_number);
