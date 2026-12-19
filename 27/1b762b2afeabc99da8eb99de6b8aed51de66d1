@@ -1,0 +1,25 @@
+src/adfh/ADFH.c
+  s_79238a553caa5f::t_13a2cc0e5ac989 211-214,303,1255,1257,1261-1273,1275,1301-1306,1308,1310-1330,1333-1345,1349-1353,1357-1361,1369,1371-1376,1392,1402,1421-1423,1433,1437-1444,1446,1449,1480-1481,1524,1721,1723,1752-1753,1917-1929,1931-1939,1941,1967-1968,2082,2554-2557,2634,2769-2770
+src/adfh/ADFH.h
+  s_79238a553caa5f::t_8ef7813afc7ecf 172
+src/tests/test_malformed.c
+  s_79238a553caa5f::t_a0d48d8907e51f 3727-3762,4134-4137
+src/tests/test_malformed_io.c
+  s_79238a553caa5f::t_d3b5c526e9b32d 1328-1332,1346-1360,1363,1366,1375-1376,1378-1380,1383,1386,1391,1574-1596,1685-1727,2294-2295
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "271b762b2afeabc99da8eb99de6b8aed51de66d1",
+  "prompts": {},
+  "sessions": {
+    "s_79238a553caa5f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "123755bb-9ea7-4a62-a144-f0942bf7d14f",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}

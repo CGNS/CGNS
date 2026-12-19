@@ -1,0 +1,33 @@
+src/tests/test_adf_stress.c
+  s_79238a553caa5f::t_20a27524382f54 1-186
+src/adf/ADF.h
+  s_79238a553caa5f::t_6dcb41b88dcd71 398
+src/adf/ADF_interface.c
+  s_79238a553caa5f::t_f2c70360e1de4d 201
+src/adf/ADF_internals.c
+  s_79238a553caa5f::t_ddf92d331ce82f 1503-1510,1603,4187-4193,4487-4492,4509-4514,4778-4784,5981,6359-6409,6516-6523,7044-7050,7232-7242,7245
+src/adf/ADF_internals.h
+  s_79238a553caa5f::t_29c92643fd73e8 263-264
+src/tests/CMakeLists.txt
+  s_79238a553caa5f::t_5a51b4d2aebb32 143
+src/tests/Makefile.in
+  s_79238a553caa5f::t_e642fadd80ffe9 56,392-395
+src/tests/test_malformed.c
+  s_79238a553caa5f::t_2d5dfac6b47435 3330-3332,3337-3338,3347-3352,3355,3357-3416,3420-3659,4195-4206
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0c899c3c273d8e17b7a596a5de3aede9e92d87a2",
+  "prompts": {},
+  "sessions": {
+    "s_79238a553caa5f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "123755bb-9ea7-4a62-a144-f0942bf7d14f",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}

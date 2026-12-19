@@ -1,0 +1,21 @@
+CMakeLists.txt
+  s_b4e15459d46dae::t_b0712fb4a415e4 153
+src/tests/stress_open.c
+  s_b4e15459d46dae::t_1dc5f96a39ecd9 15-16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "06f86fdfd8b5bfb2681a41b588125d6fd4b9a7b1",
+  "prompts": {},
+  "sessions": {
+    "s_b4e15459d46dae": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5df5ac4f-6ba9-440e-af67-052642b8fc9b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}

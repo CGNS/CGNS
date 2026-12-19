@@ -1,0 +1,28 @@
+src/tests/test_ho_compliance.c
+  s_5eff0a99215780::t_f19be356294d3b 1-850
+  s_5eff0a99215780::t_0ee3e9860c7cd9 851-888
+release_docs/RELEASE.txt
+  s_5eff0a99215780::t_e670fbe4a34a4b 117-123
+src/tests/ho_basis_eval.h
+  s_5eff0a99215780::t_753483402077a6 1-538
+src/tests/CMakeLists.txt
+  s_5eff0a99215780::t_d2302ff7fa1d9b 68,113,272-276,284
+src/tests/Makefile.in
+  s_5eff0a99215780::t_160be662cb85ba 54,125-130,455-460
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ead6171cdff01103eea1b42eba3e4dfba1256ab4",
+  "prompts": {},
+  "sessions": {
+    "s_5eff0a99215780": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5bfe7c28-a945-4e10-bd83-aae8640863cc",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}

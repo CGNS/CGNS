@@ -1,0 +1,19 @@
+src/tests/test_worked_example.c
+  s_5eff0a99215780::t_dea6ff79cfd21e 27-37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "2c290d93ef05f5693d80cc0ac1c3278140338953",
+  "prompts": {},
+  "sessions": {
+    "s_5eff0a99215780": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5bfe7c28-a945-4e10-bd83-aae8640863cc",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}

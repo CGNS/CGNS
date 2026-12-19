@@ -1,0 +1,31 @@
+src/tests/test_malformed.c
+  s_b64f05ca2f25bd::t_35ee8f84b9fa0c 19
+  s_b64f05ca2f25bd::t_50cbf44b5cdab1 51-53,56,58-59,65-68
+  s_b64f05ca2f25bd::t_b9196516a7dec4 11-13,286,305,308-310,312
+  s_b64f05ca2f25bd::t_72d8e6a2b1d0df 293-295
+  s_b64f05ca2f25bd::t_dd178edd76d1eb 92-179
+src/cgns_internals.c
+  s_b64f05ca2f25bd::t_d239fa24e6e741 7493,7498
+  s_b64f05ca2f25bd::t_e894a6e2aa02c5 3458-3462
+  s_b64f05ca2f25bd::t_2b2307a68b32fd 3348,3353-3354,3376,3386
+  s_b64f05ca2f25bd::t_f7159c0b06643e 3452-3454,3456-3457,3467,3470,3474,3476,3480,3491,3494,3498
+  s_b64f05ca2f25bd::t_9235f01c0b3ab3 7481-7492,7494-7497,7499
+src/cgnslib.c
+  s_b64f05ca2f25bd::t_5de38e16a618c4 19968-19969
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0ad53acdc205893dbe34274674481c2e2acb17df",
+  "prompts": {},
+  "sessions": {
+    "s_b64f05ca2f25bd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "85455d96-298f-4d6c-a42c-ce9ebd3b50c2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}

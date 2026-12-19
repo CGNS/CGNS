@@ -1,0 +1,21 @@
+src/ptests/Makefile.in
+  s_79238a553caa5f::t_64ce7504e62e1c 51-57,60-61,63-64
+src/tests/Makefile.in
+  s_79238a553caa5f::t_316584550a77c2 82-85,133-158
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "93ecca9bc1be897174229514342c56bfd3e5df80",
+  "prompts": {},
+  "sessions": {
+    "s_79238a553caa5f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "123755bb-9ea7-4a62-a144-f0942bf7d14f",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}

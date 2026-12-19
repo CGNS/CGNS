@@ -1,0 +1,21 @@
+src/tests/run_tool.cmake
+  s_b4e15459d46dae::t_788f91f67e67f0 1-46
+src/tests/CMakeLists.txt
+  s_b4e15459d46dae::t_f491a349877c35 294-303,306-309,312-317,319-322,325-327,329-337,339-340,344-349
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "33b38e1ea10f518b5b5ab450f5a522555fb96f65",
+  "prompts": {},
+  "sessions": {
+    "s_b4e15459d46dae": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5df5ac4f-6ba9-440e-af67-052642b8fc9b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}

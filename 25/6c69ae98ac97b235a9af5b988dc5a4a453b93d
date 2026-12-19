@@ -1,0 +1,19 @@
+src/cgnstools/tkogl/load3ds.c
+  s_b4e15459d46dae::t_7dbbf67ebb0d9e 609-629,653-654,657-658,702-703,706-707
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "256c69ae98ac97b235a9af5b988dc5a4a453b93d",
+  "prompts": {},
+  "sessions": {
+    "s_b4e15459d46dae": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5df5ac4f-6ba9-440e-af67-052642b8fc9b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}

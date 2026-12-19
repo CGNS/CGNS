@@ -1,0 +1,37 @@
+src/cgns_header.h
+  s_5eff0a99215780::t_c311ba5d80b831 1671-1672
+src/cgns_internals.c
+  s_5eff0a99215780::t_e77804da1673cd 1837-1847,1852-1857,1861-1897,2384,5628-5638,5795-5813,5967-5977,8864,8962-8967,13315-13319,13333-13335,13340,13342,13356,13358
+src/cgnslib.c
+  s_5eff0a99215780::t_b5ac4f121c561c 8461,8756-8758,8842-8845,8867,9372-9374,13131-13136,17992-17994,18794-18796,18798-18799,18801-18804,19326-19327,19339,19341-19343,19988-19989
+src/cgnslib.h
+  s_5eff0a99215780::t_59eaaae8c7df4e 1292-1295
+src/cgnstools/cgnsview/cgns.tcl
+  s_5eff0a99215780::t_85e36b7f5ed134 56-57,693-695,699,706-707,710-711
+src/ptests/test_charlen_parallel.c
+  s_5eff0a99215780::t_d37eba276bace3 15
+src/tests/CMakeLists.txt
+  s_5eff0a99215780::t_1e2831de69e1a2 693-705
+src/tests/test_characteristic_length.c
+  s_5eff0a99215780::t_710cd69a63fc65 345-346
+src/tests/test_cpex45_review.c
+  s_5eff0a99215780::t_7a7b404446be52 59-65,1313-1443,1464
+src/tools/cgnscheck.c
+  s_5eff0a99215780::t_c38d93394c15c0 6417,6422,6478,7978-7979,7981,7983-7984,8071-8074,8076-8087,8091-8114,8201-8202
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0379e55a369fe8ca661454dff79cbc19e0c895d2",
+  "prompts": {},
+  "sessions": {
+    "s_5eff0a99215780": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5bfe7c28-a945-4e10-bd83-aae8640863cc",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}

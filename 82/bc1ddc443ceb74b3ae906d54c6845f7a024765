@@ -1,0 +1,25 @@
+src/cgns_header.h
+  s_79238a553caa5f::t_3599ef140fc58e 26-32
+src/cgns_internals.c
+  s_79238a553caa5f::t_5ee413970e550b 1567-1578,1980,1982,2019,2021,2047,2057,2059,2078-2105
+src/cgnslib.c
+  s_79238a553caa5f::t_ecc1230c2f995e 6254-6255,6282,6291,6401-6402,6426-6427,6429,6438,6451-6452
+src/tests/test_malformed.c
+  s_79238a553caa5f::t_c595eb9bed8b73 542-726,1619-1628
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "82bc1ddc443ceb74b3ae906d54c6845f7a024765",
+  "prompts": {},
+  "sessions": {
+    "s_79238a553caa5f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "123755bb-9ea7-4a62-a144-f0942bf7d14f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}

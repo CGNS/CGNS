@@ -1,0 +1,21 @@
+.github/workflows/dependabot-auto-merge.yml
+  s_5aa569f338cd17::t_230651977d9f71 54-56
+  s_5aa569f338cd17::t_4f71dbd47135c4 51-52
+  s_5aa569f338cd17::t_1b7a6630c166ea 13-20,26
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f6b87cc65de8fac9be78a7fbd55baea285bde01b",
+  "prompts": {},
+  "sessions": {
+    "s_5aa569f338cd17": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a6690187-5ed2-4107-857a-d73bf8237b0a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}
