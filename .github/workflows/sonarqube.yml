@@ -63,7 +63,7 @@ jobs:
         shell: bash
 
       - name: Install SonarQube Build Wrapper
-        uses: SonarSource/sonarqube-scan-action/install-build-wrapper@v8
+        uses: SonarSource/sonarqube-scan-action/install-build-wrapper@v9
 
       - name: Configure and Build with Build Wrapper
         run: |
@@ -112,7 +112,7 @@ jobs:
           fi
 
       - name: Run SonarQube Scan
-        uses: SonarSource/sonarqube-scan-action@v8
+        uses: SonarSource/sonarqube-scan-action@v9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
