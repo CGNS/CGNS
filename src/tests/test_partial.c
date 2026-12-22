@@ -202,6 +202,76 @@ static void test_mixed_shrink_reserved(void)
     unlink(fname);
 }
 
+/* Shrink element 2 of a three-element section written without spare space;
+ * the elements before and after it must be kept. */
+static void test_shrink_middle(CGNS_ENUMT(ElementType_t) type,
+    const cgsize_t *initial, const cgsize_t *initial_offsets,
+    const cgsize_t *expected, const cgsize_t *expected_offsets)
+{
+    const char *fname = "mixed_shrink.cgns";
+    int fn, b, z, s;
+    cgsize_t size[3] = {16, 3, 0};
+    cgsize_t data_size, output[19], output_offsets[4];
+
+    printf("checking %s shrink of a later element\n", cg_ElementTypeName(type));
+    unlink(fname);
+    if (cg_open(fname, CG_MODE_WRITE, &fn) ||
+        cg_base_write(fn, "Base", 3, 3, &b) ||
+        cg_zone_write(fn, b, "Zone", size, CGNS_ENUMV(Unstructured), &z) ||
+        cg_poly_section_write(fn, b, z, "Section", type,
+            1, 3, 0, initial, initial_offsets, &s) ||
+        cg_close(fn))
+        cg_error_exit();
+
+    if (cg_open(fname, CG_MODE_MODIFY, &fn) ||
+        cg_poly_elements_partial_write(fn, 1, 1, 1, 2, 2,
+            &expected[expected_offsets[1]], &expected_offsets[1]) ||
+        cg_close(fn) ||
+        cg_open(fname, CG_MODE_READ, &fn) ||
+        cg_ElementDataSize(fn, 1, 1, 1, &data_size))
+        cg_error_exit();
+    if (data_size != expected_offsets[3]) {
+        fprintf(stderr, "incorrect connectivity size after shrinking element 2\n");
+        exit(1);
+    }
+    if (cg_poly_elements_read(fn, 1, 1, 1, output, output_offsets, NULL))
+        cg_error_exit();
+    if (memcmp(output, expected, (size_t)data_size * sizeof(cgsize_t)) ||
+        memcmp(output_offsets, expected_offsets, sizeof(output_offsets))) {
+        fprintf(stderr, "incorrect connectivity or offsets after shrinking element 2\n");
+        exit(1);
+    }
+    if (cg_close(fn))
+        cg_error_exit();
+    unlink(fname);
+}
+
+static void test_mixed_shrink_middle(void)
+{
+    cgsize_t initial[19] = {CGNS_ENUMV(TETRA_4), 1, 2, 3, 4,
+                           CGNS_ENUMV(HEXA_8), 5, 6, 7, 8, 9, 10, 11, 12,
+                           CGNS_ENUMV(TETRA_4), 13, 14, 15, 16};
+    cgsize_t initial_offsets[4] = {0, 5, 14, 19};
+    cgsize_t expected[15] = {CGNS_ENUMV(TETRA_4), 1, 2, 3, 4,
+                            CGNS_ENUMV(TETRA_4), 5, 6, 8, 9,
+                            CGNS_ENUMV(TETRA_4), 13, 14, 15, 16};
+    cgsize_t expected_offsets[4] = {0, 5, 10, 15};
+
+    test_shrink_middle(CGNS_ENUMV(MIXED), initial, initial_offsets,
+        expected, expected_offsets);
+}
+
+static void test_ngon_shrink_middle(void)
+{
+    cgsize_t initial[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    cgsize_t initial_offsets[4] = {0, 4, 8, 12};
+    cgsize_t expected[11] = {1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12};
+    cgsize_t expected_offsets[4] = {0, 4, 7, 11};
+
+    test_shrink_middle(CGNS_ENUMV(NGON_n), initial, initial_offsets,
+        expected, expected_offsets);
+}
+
 int main (int argc, char **argv)
 {
     int n, i, j, k, l, nn, nf, np;
@@ -992,6 +1062,8 @@ int main (int argc, char **argv)
     test_mixed_shrink(0);
     test_mixed_shrink(100);
     test_mixed_shrink_reserved();
+    test_mixed_shrink_middle();
+    test_ngon_shrink_middle();
 
     return 0;
 }
