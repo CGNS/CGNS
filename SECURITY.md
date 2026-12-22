@@ -97,6 +97,5 @@ Before reporting, please:
 
 ## Hardening Already in Place
 
-CI builds every change under AddressSanitizer and Valgrind, runs CodeQL and
-SonarQube static analysis, and runs a weekly stress test that opens corrupted
-files. This reduces, but does not remove, the chance of memory safety bugs.
+CI builds every change under AddressSanitizer and Valgrind, runs CodeQL static
+analysis, and runs a weekly stress test that opens corrupted files. This reduces, but does not remove, the chance of memory safety bugs.
