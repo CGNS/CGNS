@@ -51,6 +51,10 @@ File:   ADF_internals.h
 #define TAG_SIZE                     4
 #define WHAT_STRING_SIZE            32
 #define DATE_TIME_SIZE              28
+   /* table entries: a data chunk is a start and an end pointer, a
+      sub-node is a name and a pointer */
+#define DATA_CHUNK_ENTRY_DISK_SIZE  (2 * DISK_POINTER_SIZE)
+#define SUB_NODE_ENTRY_DISK_SIZE    (ADF_NAME_LENGTH + DISK_POINTER_SIZE)
 
    /* smallest amount of data (chunk) to be allocated.  Minimum size
     corresponds to the free-chunk minimum size for the free-chunk
@@ -463,6 +467,23 @@ extern  void    ADFI_file_free(
             const struct DISK_POINTER *block_offset,
             const cglong_t number_of_bytes,
             int *error_return ) ;
+
+extern  void    ADFI_get_file_size(
+			const unsigned int file_index,
+			cglong_t *file_size,
+			int *error_return ) ;
+
+extern  void    ADFI_check_table_size(
+			const unsigned int file_index,
+			const cgulong_t count,
+			const unsigned int entry_bytes,
+			const int error_code,
+			int *error_return ) ;
+
+extern  void    ADFI_check_sub_node_counts(
+			const unsigned int file_index,
+			const struct NODE_HEADER *node,
+			int *error_return ) ;
 
 extern  void    ADFI_file_malloc(
             const int file_index,
