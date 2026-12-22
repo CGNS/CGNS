@@ -1,0 +1,21 @@
+release_docs/RELEASE.txt
+  s_e7afde5eccebce::t_36f148bcbd035a 146-148
+src/tests/test_partial.c
+  s_e7afde5eccebce::t_8d6d0d7912fefa 56-134,184-185
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "167dd7025886ab0468bfa925bbd4dc9fa64a7bef",
+  "prompts": {},
+  "sessions": {
+    "s_e7afde5eccebce": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e95a2a38-1b76-463f-84a9-76307a85879c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "M. Scot Breitenfeld <brtnfld@hdfgroup.org>"
+    }
+  }
+}
