@@ -36,6 +36,45 @@ New Features
       non-ASCII characters in directory and filenames, as well as external
       links that reference files at Unicode paths. Requires HDF5 >= 2.0.0.
 
+    - BREAKING: Arrays sized by the rule earlier versions used for a
+      PointRange whose End precedes its Begin are no longer read (GitHub
+      #985, Steering Committee decision of 2026-12-08). Before 5.0 the
+      library sized such a range by the signed End - Begin + 1 in each
+      direction, and wrote and read arrays of that size; SIDS gives
+      |End - Begin| + 1. A file holding such arrays now fails cg_open with
+        <node>: array '<name>' holds <n> values but its PointRange covers <m>
+      The arrays affected are those sized by a reversed PointRange: fields
+      of a point-set FlowSolution_t or particle solution, arrays of a
+      point-set DiscreteData_t, and InwardNormalList and BCData_t arrays
+      of a BC_t. They hold fewer values than the range has points, so they
+      cannot be converted and have to be rewritten from the source data.
+      cgnscheck lists every such array in a file (see Tools).
+
+    - BREAKING: For a PointRange whose End precedes its Begin in an even
+      number of directions, the writers now expect more values than
+      before. For a 5x5 range reversed in both directions, 4.x took 9
+      values and 5.0 takes 25. This affects the data passed after
+        cg_sol_ptset_write, or cg_ptset_write on a FlowSolution_t
+                                   (cg_field_write)
+        cg_discrete_ptset_write, cg_subreg_ptset_write, or cg_ptset_write
+        on those nodes             (cg_array_write)
+        cg_boco_write              (cg_boco_normal_write, BC data arrays)
+        cg_particle_sol_ptset_write (cg_particle_field_write)
+      An application that allocated its buffers by the old rule has to
+      size them as the product of |End - Begin| + 1 over the directions,
+      or ask the library: cg_sol_size, cg_discrete_size, cg_boco_info,
+      cg_particle_sol_size.
+
+    - A PointRange may list End before Begin in any direction and covers
+      |End - Begin| + 1 indices in each (SIDS clarification approved by the
+      Steering Committee on 2026-12-08). Such reversed ranges are
+      deprecated, and the order in which their values are stored is
+      unspecified. PointRangeDonor is unchanged, and the ElementRange of
+      an Elements_t still requires start <= end.
+
+    - A PointRange covering more points than a cgsize_t holds is rejected
+      by the writers and by cg_open.
+
     Parallel Library:
     -----------------
     - Added parallel Unicode (UTF-8) filepath test using cgp_open
@@ -137,12 +176,36 @@ New Features
 
     Tools:
     ------
+    - cgnscheck warns about every PointRange that lists End before Begin,
+      which SIDS now deprecates. The warning is not an error.
+    - When cg_open rejects a file, cgnscheck lists every array in it that
+      is sized by the rule CGNS used before 5.0 for a reversed PointRange,
+      with the size it holds and the size its PointRange covers.
 
 Bug Fixes since CGNS 4.5.0 release
 ==================================
 
     Library:
     -------
+    - Point-set data is now sized as SIDS DataSize() defines it: with a
+      PointList or PointRange present, arrays hold ListLength() values
+      whatever the GridLocation (GitHub #985). Files with EdgeCenter or
+      FaceCenter FlowSolution_t or DiscreteData_t point sets, which the
+      library wrote but could not reopen, now open, for structured as well
+      as unstructured zones. ArbitraryGridMotion_t at FaceCenter, which
+      also could not be reopened, now opens.
+    - A PointRange whose End precedes its Begin in some direction is now
+      sized |End - Begin| + 1 in that direction by every writer and by the
+      reader. Previously each writer used its own rule: cg_ptset_write
+      could store too few field values, cg_conn_write rejected valid
+      abutting interfaces, and BC data or point-set solutions could fail
+      to reopen. See the BREAKING entries under "New Features" for what
+      this changes for existing files and applications.
+    - cg_hole_write sized every PointRange set from the first range, and
+      cg_boco_write sized an ElementList in an ADF2 file as a range.
+    - A cg_open that failed while reading the file left it open until the
+      program exited, so on Windows it could not be removed or rewritten.
+      The file is now closed when cg_open fails.
 
     Fortran:
     --------
@@ -158,6 +221,17 @@ Bug Fixes since CGNS 4.5.0 release
 
     Tools:
     ------
+    - cgnscheck sizes a ZoneSubRegion_t that refers to a BC, connection or
+      hole range, and a particle solution PointRange, as |End - Begin| + 1
+      points per direction, using the library's own rule, and sizes a
+      multi-range hole as the sum of its ranges instead of reading the
+      wrong array.
+    - cgnscheck reported "bad dimension values" for every FlowSolution_t
+      and DiscreteData_t given on a PointList or PointRange, because it
+      sized them from the zone. It now sizes them from the point set and
+      checks the points against the zone.
+    - cgnscheck overran a stack variable when checking the coordinates of
+      a Structured zone.
     - cgnstools builds with GCC 15, which defaults to C23: calclib/vec.c
       now uses prototypes instead of K&R declarations.
 

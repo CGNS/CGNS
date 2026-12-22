@@ -1405,6 +1405,10 @@ CGNSDLL CGNS_ENUMT(DataType_t) cgi_datatype(const char *adf_type);
 int cgi_check_dimensions(int ndims, cglong_t *dims);
 int cgi_check_location(int dim, CGNS_ENUMT(ZoneType_t) type,
 	CGNS_ENUMT(GridLocation_t) loc);
+int cgi_range_extent(cglong_t begin, cglong_t end, cglong_t *size);
+CGNSDLL int cgi_range_size(int index_dim, const cgsize_t *range, cgsize_t *size);
+int cgi_check_ptset_size(const cgns_ptset *ptset, cgsize_t count,
+	const char *owner, const char *array);
 
 CGNSDLL int cgi_read_int_data(double id, char_33 data_type, cgsize_t cnt, cgsize_t *data);
 int cgi_read_offset_data_type(double id, char const *data_type, cgsize_t start, cgsize_t end, char const *to_type, void *to_data);

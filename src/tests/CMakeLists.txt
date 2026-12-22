@@ -41,6 +41,8 @@ set(test_multifam_FILES test_multifam.c)
 set(test_general_rind_FILES test_general_rind.c)
 set(test_general_reshape_FILES test_general_reshape.c)
 set(test_bbox_FILES test_bbox.c)
+set(test_ptset_datasize_FILES test_ptset_datasize.c)
+set(test_ptset_cgnscheck_FILES test_ptset_cgnscheck.c)
 set(write_array_FILES write_array.c utils.c)
 set(write_bcdata_FILES write_bcdata.c utils.c)
 set(write_links_FILES write_links.c utils.c)
@@ -101,6 +103,8 @@ add_executable( write_test           ${write_test_FILES}           )
 add_executable( write_zones          ${write_zones_FILES}          )
 add_executable( test_family_tree     ${test_family_tree_FILES}     )
 add_executable( test_bbox            ${test_bbox_FILES}            )
+add_executable( test_ptset_datasize ${test_ptset_datasize_FILES} )
+add_executable( test_ptset_cgnscheck ${test_ptset_cgnscheck_FILES} )
 add_executable( test_complex         ${test_complex_FILES}         )
 add_executable( test_convert_elem    ${test_convert_elem_FILES}    )
 add_executable( test_back_comp       ${test_back_comp_FILES}       )
@@ -145,7 +149,8 @@ set(C_TESTS_LIST
 	test_complex         
         test_convert_elem
         test_back_comp
-        test_particle)
+        test_particle
+        test_ptset_datasize)
 
 # Conditionally add HDF5-specific tests
 if (CGNS_ENABLE_HDF5)
@@ -166,6 +171,7 @@ set(SKIP_TESTS
 foreach(TGTNAME ${C_TESTS_LIST})
   target_link_libraries(${TGTNAME} PRIVATE ${TESTS_LK_LIBS})
 endforeach()
+target_link_libraries(test_ptset_cgnscheck PRIVATE ${TESTS_LK_LIBS})
 
 # Conditionally build the fortran tests
 if (CGNS_ENABLE_FORTRAN)
@@ -246,6 +252,28 @@ if (CGNS_ENABLE_TESTS)
         "PATH=path_list_prepend:$<$<BOOL:${WIN32}>:$<JOIN:$<TARGET_RUNTIME_DLL_DIRS:${TARGETNAME}>,\;>>")
     endif()
 
+  endforeach()
+
+  # cgnscheck on point-set files: reversed ranges and old-size arrays
+  set(CGNSCHECK_PTSET_TYPES adf)
+  if (CGNS_ENABLE_HDF5)
+    list(APPEND CGNSCHECK_PTSET_TYPES hdf5)
+  endif()
+  foreach(FILETYPE ${CGNSCHECK_PTSET_TYPES})
+    foreach(KIND ascending reversed oldsize)
+      set(TESTNAME cgnscheck_ptset_${KIND}_${FILETYPE})
+      add_test(NAME ${TESTNAME}
+        COMMAND ${CMAKE_COMMAND}
+          -DGEN=$<TARGET_FILE:test_ptset_cgnscheck>
+          -DCGNSCHECK=$<TARGET_FILE:cgnscheck>
+          -DKIND=${KIND} -DTYPE=${FILETYPE}
+          -DFILE=${CMAKE_CURRENT_BINARY_DIR}/${TESTNAME}.cgns
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cgnscheck_ptset.cmake)
+      if(CGNS_BUILD_SHARED)
+        set_tests_properties(${TESTNAME} PROPERTIES ENVIRONMENT_MODIFICATION
+          "PATH=path_list_prepend:$<$<BOOL:${WIN32}>:$<JOIN:$<TARGET_RUNTIME_DLL_DIRS:cgnscheck>,\;>>")
+      endif()
+    endforeach()
   endforeach()
 
   # Conditionally add the fortran tests
