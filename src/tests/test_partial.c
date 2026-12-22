@@ -53,6 +53,85 @@ void get_parent(int rmin, int rmax, int nelems, int nfaces)
     }
 }
 
+/* Append MIXED elements after the end of a section, passing connectivity
+ * of an integer type other than cgsize_t, so the library must convert it. */
+void test_mixed_append_conversion(void)
+{
+    static char *fname = "mixed_append.cgns";
+    int fn, b, z, s, ft;
+    cgsize_t size[3] = {8, 1, 0};
+    cgsize_t conn[14] = {CGNS_ENUMV(HEXA_8), 1, 2, 3, 4, 5, 6, 7, 8,
+                         CGNS_ENUMV(TETRA_4), 1, 2, 4, 5};
+    cgsize_t conn_offsets[3] = {0, 9, 14};
+    cgsize_t expected[24] = {CGNS_ENUMV(HEXA_8), 1, 2, 3, 4, 5, 6, 7, 8,
+                             CGNS_ENUMV(TETRA_4), 1, 2, 4, 5,
+                             CGNS_ENUMV(TETRA_4), 2, 3, 4, 8,
+                             CGNS_ENUMV(TETRA_4), 5, 6, 7, 8};
+    cgsize_t expected_offsets[5] = {0, 9, 14, 19, 24};
+    cgsize_t data_size, output[24], output_offsets[5];
+    CGNS_ENUMT(DataType_t) m_type;
+    int i32[10], i32_offsets[3];
+    long long i64[10], i64_offsets[3];
+    const void *append, *append_offsets;
+    int n;
+
+    printf("checking mixed append with connectivity conversion\n");
+    unlink(fname);
+    for (n = 0; n < 10; n++) {
+        i32[n] = (int)expected[14 + n];
+        i64[n] = (long long)expected[14 + n];
+    }
+    for (n = 0; n < 3; n++) {
+        i32_offsets[n] = (int)(expected_offsets[2 + n] - 14);
+        i64_offsets[n] = (long long)(expected_offsets[2 + n] - 14);
+    }
+    if (sizeof(cgsize_t) == sizeof(int)) {
+        m_type = CGNS_ENUMV(LongInteger);
+        append = i64;
+        append_offsets = i64_offsets;
+    } else {
+        m_type = CGNS_ENUMV(Integer);
+        append = i32;
+        append_offsets = i32_offsets;
+    }
+
+    if (cg_open(fname, CG_MODE_WRITE, &fn) ||
+        cg_get_file_type(fn, &ft) ||
+        cg_base_write(fn, "Base", 3, 3, &b) ||
+        cg_zone_write(fn, b, "Zone", size, CGNS_ENUMV(Unstructured), &z) ||
+        cg_poly_section_write(fn, b, z, "Mixed", CGNS_ENUMV(MIXED), 1, 2, 0,
+            conn, conn_offsets, &s))
+        cg_error_exit();
+    if (ft == CG_FILE_ADF2) {
+        /* ADF2 accepts connectivity only as cgsize_t */
+        if (cg_close(fn)) cg_error_exit();
+        unlink(fname);
+        return;
+    }
+    if (cg_poly_elements_general_write(fn, b, z, s, 3, 4, m_type,
+            append, append_offsets) ||
+        cg_close(fn))
+        cg_error_exit();
+
+    if (cg_open(fname, CG_MODE_READ, &fn) ||
+        cg_ElementDataSize(fn, b, z, s, &data_size))
+        cg_error_exit();
+    if (data_size != 24) {
+        fprintf(stderr, "incorrect mixed connectivity size after append\n");
+        exit(1);
+    }
+    if (cg_poly_elements_read(fn, b, z, s, output, output_offsets, NULL) ||
+        cg_close(fn))
+        cg_error_exit();
+    if (memcmp(output, expected, sizeof(expected)) ||
+        memcmp(output_offsets, expected_offsets, sizeof(expected_offsets))) {
+        fprintf(stderr, "incorrect mixed connectivity after appending"
+                " converted data\n");
+        exit(1);
+    }
+    unlink(fname);
+}
+
 int mixed_offset(int num, int nelems) {
     int offset;
     int nmixed = nelems << 1;
@@ -101,6 +180,8 @@ int main (int argc, char **argv)
         if (cg_set_file_type(nn))
             cg_error_exit();
     }
+
+    test_mixed_append_conversion();
 
     nnodes = NUM_SIDE * NUM_SIDE * NUM_SIDE;
     xcoord = (float *) malloc (4 * nnodes * sizeof(float));

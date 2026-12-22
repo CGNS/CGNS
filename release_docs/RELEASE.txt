@@ -143,6 +143,9 @@ Bug Fixes since CGNS 4.5.0 release
 
     Library:
     -------
+    - cg_poly_elements_general_write no longer overwrites converted
+      connectivity when appending elements after the end of a section
+      with data of an integer type other than cgsize_t (GitHub #1023).
 
     Fortran:
     --------
