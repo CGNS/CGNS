@@ -7334,8 +7334,12 @@ int cg_poly_elements_general_write(int fn, int B, int Z, int S,
             WRITE_ALL_INT_DATA(1, section->connect_offset, section_offset);
             do_it_in_memory = 0;
         }
-        else if ((section_offset[s_range_size]-section_offset[0]) + m_conn_size - s_conn_size <= section->connect->dim_vals[0]){
-            /* connectivity size can fit in the reserved file size */
+        else if ((section_offset[s_range_size]-section_offset[0]) + m_conn_size - s_conn_size <= section->connect->dim_vals[0] &&
+                 (m_conn_size > s_conn_size ||
+                  (section_offset[s_range_size]-section_offset[0]) < section->connect->dim_vals[0])){
+            /* connectivity can fit in the reserved file size; a shrink in a
+             * section without spare space is rebuilt below so that the
+             * stored connectivity size matches the final offset */
             cgsize_t start_trail_reading;
             cgsize_t s_start, s_end, s_stride;
             cgsize_t m_start, m_end, m_stride, m_dim;
@@ -7539,8 +7543,10 @@ int cg_poly_elements_general_write(int fn, int B, int Z, int S,
             else {
                 cgi_convert_data(ElementDataSize, m_type, elements, cgi_datatype(CG_SIZE_DATATYPE), newelems);
             }
-            memcpy(newoffsets, connect_offset, ((size_t)(end-start+2))*sizeof(cgsize_t));
-            j += (end-start+1);
+            for (ii=0; ii<(end-start+1); ii++) {
+                newoffsets[j+1] = (connect_offset[ii+1] - connect_offset[ii]) + newoffsets[j];
+                j++;
+            }
             n += ElementDataSize;
             if (end < section->range[0]) {
                 num = section->range[0] - end - 1;
