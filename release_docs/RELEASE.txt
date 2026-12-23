@@ -143,6 +143,10 @@ Bug Fixes since CGNS 4.5.0 release
 
     Library:
     -------
+    - Shrinking a MIXED, NGON_n or NFACE_n element with a partial write now
+      updates the ElementConnectivity size when the section has no spare
+      space. Offsets that do not start at 0 are now stored correctly when
+      a partial write rebuilds the section from its first element.
     - cg_poly_elements_general_write no longer overwrites converted
       connectivity when appending elements after the end of a section
       with data of an integer type other than cgsize_t (GitHub #1023).
