@@ -191,9 +191,6 @@ int main (int argc, char *argv[])
         cg_error_exit();
     fflush (stdout);
     cgbase = cgzone = cgdiscr = 1;
-    int isHDF5;
-    if (cg_get_file_type(cgfile, &isHDF5)) cg_error_exit();
-    isHDF5 = (isHDF5 == CG_FILE_HDF5);
 
     puts("checking the data");
 
@@ -264,8 +261,7 @@ int main (int argc, char *argv[])
 
     /*--- 3d mem partial write/read with and without conversion ---*/
 
-    /* only supported in hdf5 */
-    if (isHDF5) {
+    {
         for (k = 0; k < dims_3d(2); k++) {
             for (j = 0; j < dims_3d(1); j++) {
                 for (i = 0; i < dims_3d(0); i++) {
@@ -525,10 +521,10 @@ int main (int argc, char *argv[])
                                CGNS_ENUMV(RealDouble), 3, m_dims, m_rmin, m_rmax,
                                dvalues_1d))
         cg_error_exit();
-    /* verify the written data using a partial read (only supported with hdf5
-       files */
+    /* verify the written data using a partial read; the points outside the
+       range read must be left as they were */
     np = 0;
-    if (isHDF5) {
+    {
         for (n = 0; n < dims_1d(0); n++) {
             fbuf_1d[n] = 0.f;
             dbuf_1d[n] = 0.;
@@ -546,6 +542,7 @@ int main (int argc, char *argv[])
                         if (dbuf_3d[k][j][i] != (double)fvalues_3d[k][j][i])
                             ++np;
                     }
+                    else if (dbuf_3d[k][j][i] != 0.) ++np;
                 }
             }
         }
@@ -636,6 +633,104 @@ int main (int argc, char *argv[])
     }
     nn += np;
     if (np) printf("%d differences in values (T7)\n", np);
+
+    /*--- conversion with file and memory ranges at different places, and a
+          memory array of another rank (memory partial in both) ---*/
+
+    np = 0;
+    if (cg_discrete_write(cgfile, cgbase, cgzone, "Shifted", &cgdiscr) ||
+        cg_goto(cgfile, cgbase, "Zone_t", cgzone, "DiscreteData_t", cgdiscr,
+                "end") ||
+        cg_gridlocation_write(CGNS_ENUMV(CellCenter)))
+        cg_error_exit();
+    for (k = 0; k < dims_3d(2); k++) {
+        for (j = 0; j < dims_3d(1); j++) {
+            for (i = 0; i < dims_3d(0); i++) {
+                compute_values(i, j, k, 5);
+            }
+        }
+    }
+    for (n=0; n<3; n++) {
+        dims[n]   = dims_3d(n);
+        rmin[n]   = 1;
+        rmax[n]   = dims_3d(n);
+        m_dims[n] = dims_3d(n);
+        m_rmin[n] = 1;
+        m_rmax[n] = dims_3d(n);
+    }
+    if (cg_array_general_write("DValues",
+                               CGNS_ENUMV(RealDouble), 3,   dims,   rmin,   rmax,
+                               CGNS_ENUMV(RealDouble), 3, m_dims, m_rmin, m_rmax,
+                               dvalues_1d))
+        cg_error_exit();
+    {
+        /* file range 2..3 x 1..4 x 3..4 (16 points) */
+        cgsize_t f_rmin[3] = {2, 1, 3}, f_rmax[3] = {3, 4, 4};
+        /* memory: a 6 x 5 array, range 2..5 x 2..5 (16 points) */
+        cgsize_t mm_dims[2] = {6, 5}, mm_rmin[2] = {2, 2}, mm_rmax[2] = {5, 5};
+        float fmem[5][6];
+        int p;
+
+        for (jj = 0; jj < 5; jj++)
+            for (ii = 0; ii < 6; ii++)
+                fmem[jj][ii] = -1.f;
+        if (cg_array_general_read(1, f_rmin, f_rmax, CGNS_ENUMV(RealSingle),
+                                  2, mm_dims, mm_rmin, mm_rmax, &fmem[0][0]))
+            cg_error_exit();
+        /* both ranges are walked first index fastest */
+        p = 0;
+        for (k = f_rmin[2]-1; k < f_rmax[2]; k++) {
+            for (j = f_rmin[1]-1; j < f_rmax[1]; j++) {
+                for (i = f_rmin[0]-1; i < f_rmax[0]; i++, p++) {
+                    ii = mm_rmin[0]-1 + p % 4;
+                    jj = mm_rmin[1]-1 + p / 4;
+                    if (fmem[jj][ii] != (float)dvalues_3d[k][j][i]) ++np;
+                    fmem[jj][ii] = -2.f;
+                }
+            }
+        }
+        for (jj = 0; jj < 5; jj++)
+            for (ii = 0; ii < 6; ii++)
+                if (fmem[jj][ii] == -1.f) continue;
+                else if (fmem[jj][ii] != -2.f) ++np;
+        /* every point of the range was written */
+        p = 0;
+        for (jj = 0; jj < 5; jj++)
+            for (ii = 0; ii < 6; ii++)
+                if (fmem[jj][ii] == -2.f) ++p;
+        if (p != 16) ++np;
+
+        /* write the same range from the memory range, with conversion */
+        for (jj = 0; jj < 5; jj++)
+            for (ii = 0; ii < 6; ii++)
+                fmem[jj][ii] = (float)(100 * jj + ii);
+        if (cg_array_general_write("DValues",
+                                   CGNS_ENUMV(RealDouble), 3, dims, f_rmin, f_rmax,
+                                   CGNS_ENUMV(RealSingle), 2, mm_dims, mm_rmin, mm_rmax,
+                                   &fmem[0][0]))
+            cg_error_exit();
+        if (cg_array_general_read(1, rmin, rmax, CGNS_ENUMV(RealDouble),
+                                  3, m_dims, m_rmin, m_rmax, dbuf_1d))
+            cg_error_exit();
+        p = 0;
+        for (k = 0; k < dims_3d(2); k++) {
+            for (j = 0; j < dims_3d(1); j++) {
+                for (i = 0; i < dims_3d(0); i++) {
+                    if (i >= f_rmin[0]-1 && i < f_rmax[0] &&
+                        j >= f_rmin[1]-1 && j < f_rmax[1] &&
+                        k >= f_rmin[2]-1 && k < f_rmax[2]) {
+                        ii = mm_rmin[0]-1 + p % 4;
+                        jj = mm_rmin[1]-1 + p / 4;
+                        p++;
+                        if (dbuf_3d[k][j][i] != (double)fmem[jj][ii]) ++np;
+                    }
+                    else if (dbuf_3d[k][j][i] != dvalues_3d[k][j][i]) ++np;
+                }
+            }
+        }
+    }
+    nn += np;
+    if (np) printf("%d differences in values (T8)\n", np);
 
     if (nn == 0) puts("no differences");
 
