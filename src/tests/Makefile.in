@@ -40,7 +40,8 @@ CALL = \
 	test_bbox$(EXE) \
 	test_convert_elem$(EXE) \
 	test_back_comp$(EXE) \
-	test_complex$(EXE)
+	test_complex$(EXE) \
+	test_malformed$(EXE)
 
 # test_unicode requires HDF5 >= 2.0.0 for Unicode filepath support.
 # It is not included in the default test run; build and run it manually:
@@ -134,6 +135,10 @@ cgioc$(EXE) : cgioc.c $(CGNSLIB)
 
 cgioc_hdf$(EXE) : cgioc_hdf.c $(CGNSLIB)
 	$(CC) $(COPTS) $(CEOUT)$@ cgioc_hdf.c $(LDLIBS) $(CLIBS)
+	$(STRIP) $@
+
+test_malformed$(EXE) : test_malformed.c $(CGNSLIB)
+	$(CC) $(COPTS) $(HDF5INC) $(CEOUT)$@ test_malformed.c $(LDLIBS) $(CLIBS)
 	$(STRIP) $@
 
 #----------

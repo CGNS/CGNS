@@ -285,6 +285,11 @@ EXTERN	void	ADFH_Get_Data_Type(
 			char *data_type,
 			int *error_return ) ;
 
+EXTERN	void	ADFH_Get_Data_Bound(
+			const double ID,
+			cglong_t *max_bytes,
+			int *error_return ) ;
+
 EXTERN	void	ADFH_Get_Dimension_Values(
 			const double ID,
 			cgsize_t dim_vals[],

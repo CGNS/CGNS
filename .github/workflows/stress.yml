@@ -1,0 +1,78 @@
+name: stress
+
+# Weekly corrupted-file stress test (src/tests/stress_open.c). It rewrites
+# every node of the files the test suite produces, one corruption at a time,
+# and opens each copy with cg_open under ASan + UBSan. Roughly 12,000 forked
+# runs, so it is kept out of the per-push jobs.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'   # Mondays 06:00 UTC
+  workflow_dispatch:
+
+env:
+  hdf5_vers: 1_14_6
+
+jobs:
+  stress-open:
+    name: "cg_open stress (ASan + UBSan, Ubuntu)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install HDF5
+        run: |
+          git clone https://github.com/HDFGroup/hdf5.git \
+            --branch hdf5_${{ env.hdf5_vers }} --single-branch hdf5_src
+          cd hdf5_src
+          ./configure --without-zlib --without-szlib --disable-fortran \
+            --disable-hl --disable-tests --disable-tools \
+            --prefix=$HOME/hdf5 --disable-nonstandard-feature-float16 \
+            --disable-parallel
+          make -j 8 install
+        shell: bash
+
+      - name: Configure CGNS with ASan + UBSan
+        run: |
+          mkdir build_stress
+          cd build_stress
+          cmake .. \
+            -D CMAKE_PREFIX_PATH=$HOME/hdf5 \
+            -D CGNS_ENABLE_HDF5:BOOL=ON \
+            -D HDF5_NEED_ZLIB:BOOL=OFF \
+            -D HDF5_NEED_SZIP:BOOL=OFF \
+            -D CGNS_ENABLE_FORTRAN:BOOL=OFF \
+            -D CGNS_ENABLE_TESTS:BOOL=ON \
+            -D CGNS_ENABLE_STRESS_TESTS:BOOL=ON \
+            -D CGNS_BUILD_CGNSTOOLS:BOOL=OFF \
+            -D CMAKE_BUILD_TYPE:STRING=Debug \
+            -D CMAKE_C_FLAGS:STRING="-fsanitize=address,undefined -fno-omit-frame-pointer -O1 -g" \
+            -D CMAKE_EXE_LINKER_FLAGS:STRING="-fsanitize=address,undefined" \
+            -D CMAKE_SHARED_LINKER_FLAGS:STRING="-fsanitize=address,undefined"
+        shell: bash
+
+      - name: Build
+        run: cmake --build build_stress --parallel 8
+        shell: bash
+
+      - name: Produce input files (regular test suite)
+        env:
+          ASAN_OPTIONS: "halt_on_error=1"
+          UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1"
+        run: |
+          cd build_stress
+          ctest -LE stress -j4 --output-on-failure
+        shell: bash
+
+      - name: Stress cg_open with corrupted files
+        env:
+          # The children exit with _exit(), so LeakSanitizer never runs in
+          # them; disabling it keeps the parent from reporting the harness's
+          # own buffers.
+          ASAN_OPTIONS: "halt_on_error=1:detect_leaks=0"
+          UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1"
+        run: |
+          cd build_stress
+          ctest -L stress --output-on-failure
+        shell: bash

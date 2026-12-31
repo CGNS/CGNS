@@ -211,6 +211,23 @@ static void fatal_error (char *format, ...)
 
 /*----------------------------------------------------------------------*/
 
+/* Bytes for a buffer of a*b values of size bytes. The counts come from
+   the file, so a negative count or an overflowing product is reported
+   as a fatal error instead of allocating a wrapped size. */
+
+static size_t buffer_size (cglong_t a, cglong_t b, size_t size)
+{
+    size_t max = ((size_t)-1) / (size ? size : 1);
+
+    if (a < 0 || b < 0 ||
+        (b && (cgulong_t)a > (cgulong_t)max / (cgulong_t)b))
+        fatal_error("invalid buffer size %lld x %lld\n",
+                    (long long)a, (long long)b);
+    return (size_t)a * (size_t)b * size;
+}
+
+/*----------------------------------------------------------------------*/
+
 static void create_names (int cnt, int *maxcnt, CGNSNAME **namelist)
 {
     CGNSNAME *names = *namelist;
@@ -1292,12 +1309,12 @@ static void read_zone (int nz)
         if (cg_ElementDataSize (cgnsfn, cgnsbase, nz, ns, &se))
             error_exit ("cg_ElementDataSize");
         if (se == 0) continue;
-        es->elements = (cgsize_t *) malloc (((size_t)se) * sizeof(cgsize_t));
+        es->elements = (cgsize_t *) malloc (buffer_size(se, 1, sizeof(cgsize_t)));
         if (NULL == es->elements)
             fatal_error("malloc failed for elements\n");
         es->parent = NULL;
         if (hasparent) {
-            es->parent = (cgsize_t *) malloc (((size_t)(4 * nelem)) * sizeof(cgsize_t));
+            es->parent = (cgsize_t *) malloc (buffer_size(nelem, 4, sizeof(cgsize_t)));
             if (NULL == es->parent)
                 fatal_error("malloc failed for elemset parent data\n");
         }
@@ -1305,7 +1322,7 @@ static void read_zone (int nz)
         if (es->type == CGNS_ENUMV(MIXED) ||
             es->type == CGNS_ENUMV(NFACE_n) ||
             es->type == CGNS_ENUMV(NGON_n)) {
-            es->offsets = (cgsize_t *) malloc (((size_t)(nelem+1)) * sizeof(cgsize_t));
+            es->offsets = (cgsize_t *) malloc (buffer_size(nelem, 1, sizeof(cgsize_t)) + sizeof(cgsize_t));
             if (NULL == es->offsets)
                 fatal_error("malloc failed for offsets\n");
             if (cg_poly_elements_read (cgnsfn, cgnsbase, nz, ns, es->elements, es->offsets,
@@ -1497,7 +1514,7 @@ static void read_zone (int nz)
                 if (tmp < idx_min) idx_min = tmp;
             }
             arr_size = idx_max - idx_min + 1;
-            face_tags = (unsigned char *) malloc(((size_t)arr_size) *sizeof(unsigned char));
+            face_tags = (unsigned char *) malloc(buffer_size(arr_size, 1, sizeof(unsigned char)));
             if (face_tags == NULL) {
                 fatal_error("malloc failed for face tags\n");
 	    }
@@ -1662,7 +1679,7 @@ static void read_zone (int nz)
     fflush (stdout);
     maxnode = 0;
     HashList (z->faces, get_maxnode, &maxnode);
-    nodes = (cgsize_t *) calloc ((size_t)maxnode, sizeof(cgsize_t));
+    nodes = (cgsize_t *) calloc (buffer_size(maxnode, 1, 1), sizeof(cgsize_t));
     if (nodes == NULL)
         fatal_error("malloc failed for zone nodes\n");
     HashList (z->faces, get_extnodes, nodes);
@@ -1670,7 +1687,7 @@ static void read_zone (int nz)
         if (nodes[k]) ne++;
     }
     z->nextnodes = ne;
-    z->extnodes = (cgsize_t *) malloc (((size_t)ne) * sizeof(cgsize_t));
+    z->extnodes = (cgsize_t *) malloc (buffer_size(ne, 1, sizeof(cgsize_t)));
     if (z->extnodes == NULL)
         fatal_error("malloc failed for zone exterior nodes\n");
     for (ne = 0, k = 0; k < maxnode; k++) {
@@ -2651,7 +2668,7 @@ static void check_coordinates (int ng)
         rmax[n] = z->dims[0][n] + rind[2*n] + rind[2*n+1];
         np *= rmax[n];
     }
-    if (NULL == (coord = (float *) malloc (((size_t)np) * sizeof(float))))
+    if (NULL == (coord = (float *) malloc (buffer_size(np, 1, sizeof(float)))))
         fatal_error("malloc failed for %" PRIdCGSIZE " coordinate values\n", np);
     if (z->maxnode < np) z->maxnode = np;
 
@@ -3083,7 +3100,7 @@ static cgsize_t check_interface (ZONE *z, CGNS_ENUMT(PointSetType_t) ptype,
             }
             np *= (pmax[n] - pmin[n] + 1);
         }
-        p = (cgsize_t *) malloc (((size_t)(np * z->idim)) * sizeof(cgsize_t));
+        p = (cgsize_t *) malloc (buffer_size(np, z->idim, sizeof(cgsize_t)));
         if (p == NULL)
             fatal_error("malloc failed for point/element list\n");
         n = 0;
@@ -3307,7 +3324,7 @@ static void check_BCdata (CGNS_ENUMT(BCType_t) bctype, int dirichlet, int neuman
             size = 0;
         }
         else {
-            pts = (cgsize_t *) malloc (((size_t)(z->idim * npnts)) * sizeof(cgsize_t));
+            pts = (cgsize_t *) malloc (buffer_size(npnts, z->idim, sizeof(cgsize_t)));
             if (NULL == pts)
                 fatal_error("malloc failed for BCDataSet points\n");
             if (cg_ptset_read (pts)) error_exit("cg_ptset_read");
@@ -3469,13 +3486,13 @@ static void check_BC (int nb, int parclass, int *parunits)
         }
     }
 
-    pts = (cgsize_t *) malloc (((size_t)(z->idim * npts)) * sizeof(cgsize_t));
+    pts = (cgsize_t *) malloc (buffer_size(npts, z->idim, sizeof(cgsize_t)));
     if (NULL == pts)
         fatal_error("malloc failed for BC points\n");
     nrmllist = NULL;
     if (nrmlflag && LibraryVersion < 2200) {
         n = (datatype == CGNS_ENUMV(RealSingle) ? sizeof(float) : sizeof(double));
-        nrmllist = (void *) malloc ((size_t)(nrmlflag * n));
+        nrmllist = (void *) malloc (buffer_size(nrmlflag, n, 1));
         if (nrmllist == NULL)
             fatal_error("malloc failed for BC normals\n");
     }
@@ -4117,14 +4134,14 @@ static void check_conn (int nzc, int nc)
     check_user_data (z->dataclass, z->punits, 4);
 
     if (npts && dnpts) {
-        pts = (cgsize_t *) malloc (((size_t)(npts * z->idim)) * sizeof(cgsize_t));
+        pts = (cgsize_t *) malloc (buffer_size(npts, z->idim, sizeof(cgsize_t)));
         if (LibraryVersion < 2200) {
             /* a bug in version prior to 2.2 causes the base cell dimension */
             /* to be used here, instead of the donor zone index dimension */
-            dpts = (cgsize_t *) malloc (((size_t)(dnpts * CellDim)) * sizeof(cgsize_t));
+            dpts = (cgsize_t *) malloc (buffer_size(dnpts, CellDim, sizeof(cgsize_t)));
         }
         else
-            dpts = (cgsize_t *) malloc (((size_t)(dnpts * dz->idim)) * sizeof(cgsize_t));
+            dpts = (cgsize_t *) malloc (buffer_size(dnpts, dz->idim, sizeof(cgsize_t)));
         if (NULL == pts || NULL == dpts)
             fatal_error("malloc failed for connectivity points\n");
         if (cg_conn_read (cgnsfn, cgnsbase, cgnszone, nc, pts,
@@ -4286,7 +4303,7 @@ static void check_hole (int nzc, int nh)
     }
 
     if (!ierr && np > 0) {
-        cgsize_t *pnts = (cgsize_t *) malloc (((size_t)(np * z->idim)) * sizeof(cgsize_t));
+        cgsize_t *pnts = (cgsize_t *) malloc (buffer_size(np, z->idim, sizeof(cgsize_t)));
         if (pnts == NULL)
             fatal_error("malloc failed for hole data\n");
         if (cg_hole_read (cgnsfn, cgnsbase, cgnszone, nh, pnts))
@@ -4898,7 +4915,7 @@ static cgsize_t subreg_size(int dim, int isBC, char *subname)
         if (0 == strcmp(p, name)) {
             if (ptype == CGNS_ENUMV(PointRange) && npnts == 2) {
                 cgsize_t *pnts;
-                pnts = (cgsize_t *)malloc(2 * (cgsize_t)nsets * (cgsize_t)dim * sizeof(cgsize_t));
+                pnts = (cgsize_t *)malloc(buffer_size(nsets, dim, 2 * sizeof(cgsize_t)));
                 if (pnts == NULL)
                     fatal_error("subreg_size:malloc failed for hole data\n");
                 if (cg_hole_read(cgnsfn, cgnsbase, cgnszone, n, pnts))
@@ -5040,7 +5057,7 @@ static void check_subreg (int ns)
             }
         }
         if (!ierr) {
-            cgsize_t *pnts = (cgsize_t *)malloc(((size_t)(npnts * z->idim)) * sizeof(cgsize_t));
+            cgsize_t *pnts = (cgsize_t *)malloc(buffer_size(npnts, z->idim, sizeof(cgsize_t)));
             if (pnts == NULL)
                 fatal_error("check_subreg:malloc failed for points\n");
             if (cg_subreg_ptset_read(cgnsfn, cgnsbase, cgnszone, ns, pnts))
@@ -5895,7 +5912,7 @@ static void check_base_iter (void)
             ierr = 1;
         }
         if (NumSteps > 0 && nmax > 0 && !ierr) {
-            desc = (char *) malloc (32 * (cgsize_t)nmax * (cgsize_t)NumSteps * sizeof(char));
+            desc = (char *) malloc (buffer_size(nmax, NumSteps, 32));
             if (NULL == desc)
                 fatal_error("malloc failed for family pointers\n");
             if (cg_array_read (nfp, desc)) error_exit("cg_array_read");
@@ -5971,7 +5988,7 @@ static void check_base_iter (void)
             ierr = 1;
         }
         if (NumSteps > 0 && nmax > 0 && !ierr) {
-            desc = (char *) malloc (32 * (cgsize_t)nmax * (cgsize_t)NumSteps * sizeof(char));
+            desc = (char *) malloc (buffer_size(nmax, NumSteps, 32));
             if (NULL == desc)
                 fatal_error("malloc failed for zone pointers\n");
             if (cg_array_read (nzp, desc)) error_exit("cg_array_read");
@@ -6188,7 +6205,7 @@ static void check_particle_coordinates (int npc)
     rmax = p->nparticles;
     np = rmax;
 
-    if (NULL == (coord = (float *) malloc ((size_t)(np * sizeof(float)))))
+    if (NULL == (coord = (float *) malloc (buffer_size(np, 1, sizeof(float)))))
         fatal_error("malloc failed for %" PRIdCGSIZE " coordinate values\n", np);
 
     go_absolute ("ParticleZone_t", cgnsparticle, "ParticleCoordinates_t", npc, NULL);
@@ -6309,7 +6326,10 @@ static void check_particle_solution (int ns)
     {
        if(npnts > 0)
        {
-          cgsize_t *pnts = (cgsize_t*)malloc(npnts*sizeof(cgsize_t));
+          /* a PointRange is read as two values whatever npnts says */
+          cgsize_t *pnts = (cgsize_t*)malloc(buffer_size(npnts < 2 ? 2 : npnts, 1, sizeof(cgsize_t)));
+          if (pnts == NULL)
+             fatal_error("malloc failed for particle point set\n");
 
           if(cg_particle_sol_ptset_read(cgnsfn, cgnsbase, cgnsparticle, ns, pnts))
              error_exit("cg_particle_sol_ptset_read");
@@ -6864,12 +6884,13 @@ void check_node_name_recursive(int cgio_num, double nodeid)
     error("Invalid CGNS node name: node should not have a slash");
   }
 
-  cgio_number_children(cgio_num, nodeid, &nchildren);
-  if (nchildren == 0) {
+  if (cgio_number_children(cgio_num, nodeid, &nchildren) || nchildren <= 0) {
     return;
   }
 
-  childids = (double *) malloc(nchildren*sizeof(double));
+  childids = (double *) malloc(buffer_size(nchildren, 1, sizeof(double)));
+  if (childids == NULL)
+    fatal_error("malloc failed for child node IDs\n");
   cgio_children_ids(cgio_num, nodeid, 1, nchildren, &len, childids);
   if (len != nchildren) {
     free(childids);
@@ -6894,9 +6915,12 @@ void check_node_names(void)
   cg_get_cgio(cgnsfn, &cgio_num);
   cg_root_id(cgnsfn, &rootid);
 
-  cgio_number_children(cgio_num, rootid, &nchildren);
+  if (cgio_number_children(cgio_num, rootid, &nchildren) || nchildren <= 0)
+    return;
 
-  childids = (double *) malloc(nchildren*sizeof(double));
+  childids = (double *) malloc(buffer_size(nchildren, 1, sizeof(double)));
+  if (childids == NULL)
+    fatal_error("malloc failed for child node IDs\n");
   cgio_children_ids(cgio_num, rootid, 1, nchildren, &len, childids);
   if (len != nchildren) {
     free(childids);

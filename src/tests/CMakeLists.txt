@@ -34,6 +34,7 @@ set(open_cgns_FILES open_cgns.c utils.c)
 set(ser_benchmark_hdf5_FILES ser_benchmark_hdf5.c)
 set(test_core_vfd_FILES test_core_vfd.c)
 set(test_exts_FILES test_exts.c)
+set(test_malformed_FILES test_malformed.c)
 set(test_goto_FILES test_goto.c)
 set(test_partial_FILES test_partial.c)
 set(test_ver31_FILES test_ver31.c)
@@ -105,6 +106,7 @@ add_executable( test_complex         ${test_complex_FILES}         )
 add_executable( test_convert_elem    ${test_convert_elem_FILES}    )
 add_executable( test_back_comp       ${test_back_comp_FILES}       )
 add_executable( test_particle        ${test_particle_FILES}        )
+add_executable( test_malformed       ${test_malformed_FILES} )
 
 # HDF5-specific test (conditional on HDF5 support)
 if (CGNS_ENABLE_HDF5)
@@ -145,7 +147,8 @@ set(C_TESTS_LIST
 	test_complex         
         test_convert_elem
         test_back_comp
-        test_particle)
+        test_particle
+        test_malformed)
 
 # Conditionally add HDF5-specific tests
 if (CGNS_ENABLE_HDF5)
@@ -166,6 +169,10 @@ set(SKIP_TESTS
 foreach(TGTNAME ${C_TESTS_LIST})
   target_link_libraries(${TGTNAME} PRIVATE ${TESTS_LK_LIBS})
 endforeach()
+# test_malformed uses the HDF5 API directly to build invalid files
+if (CGNS_ENABLE_HDF5)
+  target_link_libraries(test_malformed PRIVATE hdf5-${CG_HDF5_LINK_TYPE})
+endif()
 
 # Conditionally build the fortran tests
 if (CGNS_ENABLE_FORTRAN)
@@ -247,6 +254,24 @@ if (CGNS_ENABLE_TESTS)
     endif()
 
   endforeach()
+
+  # Corrupts every node of the files the tests above write, one change at a
+  # time, and checks that cg_open fails cleanly. Thousands of forked runs, so
+  # it is opt-in and labelled "stress"; run it after the other tests:
+  #   ctest -LE stress && ctest -L stress
+  if (CGNS_ENABLE_STRESS_TESTS AND UNIX)
+    add_executable(stress_open stress_open.c)
+    target_link_libraries(stress_open PRIVATE ${TESTS_LK_LIBS})
+    add_test(NAME stress_open COMMAND stress_open .
+      test.cgns bcdata.cgns family_tree.cgns elemtest.cgns rind.cgns
+      gotest.cgns particle_coord_and_ptset_test.cgns
+      array.cgns extensions.cgns multifam.cgns reshape.cgns)
+    set_tests_properties(stress_open PROPERTIES
+      LABELS stress
+      DEPENDS "${C_TESTS_LIST}"
+      RUN_SERIAL TRUE
+      TIMEOUT 10800)
+  endif()
 
   # Conditionally add the fortran tests
   if (CGNS_ENABLE_FORTRAN)

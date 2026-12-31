@@ -139,6 +139,8 @@ else ()
 endif ()
 
 option(CGNS_ENABLE_TESTS "Enable test programs" "OFF")
+option(CGNS_ENABLE_STRESS_TESTS "Build the slow corrupted-file stress test (POSIX only; run weekly in CI)" "OFF")
+mark_as_advanced(CGNS_ENABLE_STRESS_TESTS)
 if (CGNS_ENABLE_TESTS)
   enable_testing()
 endif ()
